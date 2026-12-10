@@ -6,6 +6,7 @@ import {
   setCachedDecision,
 } from '../storage/db';
 import { createIconElement } from './icons';
+import { tr, trReason } from '../i18n';
 
 export type XTheme = 'lights-out' | 'dim' | 'light';
 
@@ -467,7 +468,7 @@ export function setPendingBadge(article: HTMLElement, visible: boolean): void {
   const dot = document.createElement('span');
   dot.className = 'xshield-pending-dot';
   const text = document.createElement('span');
-  text.textContent = 'AI 识别中';
+  text.textContent = tr('AI 识别中', 'AI checking');
 
   badge.append(dot, text);
   article.appendChild(badge);
@@ -492,7 +493,9 @@ function getConfidenceText(decision: FilterDecision): string | null {
 
 function formatPillTooltip(decision: FilterDecision): string {
   const pct = getConfidenceText(decision);
-  return pct ? `${decision.reasonLabel} (${pct}) · 点击查看` : `${decision.reasonLabel} · 点击查看`;
+  const reason = trReason(decision.reasonLabel);
+  const cue = tr('点击查看', 'click to view');
+  return pct ? `${reason} (${pct}) · ${cue}` : `${reason} · ${cue}`;
 }
 
 function populateMaskPill(pill: HTMLElement, decision: FilterDecision): void {
@@ -504,7 +507,7 @@ function populateMaskPill(pill: HTMLElement, decision: FilterDecision): void {
 
   const reasonEl = document.createElement('span');
   reasonEl.className = 'xshield-mask-pill-reason';
-  reasonEl.textContent = decision.reasonLabel;
+  reasonEl.textContent = trReason(decision.reasonLabel);
 
   pill.append(icon, reasonEl);
 
@@ -519,7 +522,7 @@ function populateMaskPill(pill: HTMLElement, decision: FilterDecision): void {
   const viewCue = document.createElement('span');
   viewCue.className = 'xshield-mask-pill-view';
   const viewTxt = document.createElement('span');
-  viewTxt.textContent = '查看';
+  viewTxt.textContent = tr('查看', 'View');
   viewCue.append(viewTxt, createIconElement('chevronRight', 12));
   pill.appendChild(viewCue);
 }
@@ -585,7 +588,7 @@ export function applyGlassMask(
   collapseBtn.className = 'xshield-action-btn';
   collapseBtn.setAttribute('data-kind', 'collapse');
   const collapseTxt = document.createElement('span');
-  collapseTxt.textContent = '收起';
+  collapseTxt.textContent = tr('收起', 'Hide');
   collapseBtn.append(createIconElement('eyeOff', 12), collapseTxt);
 
   const whitelistBtn = document.createElement('button');
@@ -593,7 +596,7 @@ export function applyGlassMask(
   whitelistBtn.className = 'xshield-action-btn';
   whitelistBtn.setAttribute('data-kind', 'whitelist');
   const wlTxt = document.createElement('span');
-  wlTxt.textContent = '误判放行';
+  wlTxt.textContent = tr('误判放行', 'Not abuse · allow');
   whitelistBtn.append(createIconElement('check', 12), wlTxt);
 
   const blacklistBtn = document.createElement('button');
@@ -601,7 +604,7 @@ export function applyGlassMask(
   blacklistBtn.className = 'xshield-action-btn';
   blacklistBtn.setAttribute('data-kind', 'blacklist');
   const blTxt = document.createElement('span');
-  blTxt.textContent = '永久拉黑';
+  blTxt.textContent = tr('永久拉黑', 'Block forever');
   blacklistBtn.append(createIconElement('ban', 12), blTxt);
 
   revealBar.append(collapseBtn, whitelistBtn, blacklistBtn);
@@ -650,11 +653,11 @@ export function applyGlassMask(
         evaluatedAt: Date.now(),
       });
       clearGlassMask(article);
-      showShieldToast(`已将 ${handleDisplay} 加入白名单并解除屏蔽`);
+      showShieldToast(tr(`已将 ${handleDisplay} 加入白名单并解除屏蔽`, `Whitelisted ${handleDisplay} and removed the mask`));
       authorListChangedHandler?.();
     } catch (err) {
       console.warn('[X-Shield] Failed to whitelist user:', err);
-      showShieldToast('加入白名单失败，请重试');
+      showShieldToast(tr('加入白名单失败，请重试', 'Could not add to whitelist, please try again'));
     }
   });
 
@@ -687,11 +690,11 @@ export function applyGlassMask(
       revealBar.style.display = 'none';
       overlay.style.display = 'flex';
       article.classList.add('xshield-blurred');
-      showShieldToast(`已永久拉黑 ${handleDisplay} (ID: ${author.userId})`);
+      showShieldToast(tr(`已永久拉黑 ${handleDisplay} (ID: ${author.userId})`, `Permanently blocked ${handleDisplay} (ID: ${author.userId})`));
       authorListChangedHandler?.();
     } catch (err) {
       console.warn('[X-Shield] Failed to blacklist user:', err);
-      showShieldToast('拉黑操作失败，请重试');
+      showShieldToast(tr('拉黑操作失败，请重试', 'Could not block, please try again'));
     }
   });
 

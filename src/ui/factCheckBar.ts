@@ -9,6 +9,7 @@ import { getTweetContext } from '../interceptor/graphql';
 import { runFactCheck } from '../ai/factChecker';
 import { detectXTheme } from './glassMask';
 import { createIconElement, getIconSvg, type IconName } from './icons';
+import { getUiLanguage, tr, trVerdict } from '../i18n';
 
 const FACT_STYLE_ID = 'xshield-factcheck-styles';
 
@@ -441,12 +442,12 @@ function isSafeHttpUrl(url: string): boolean {
 function formatLoadingLabel(elapsedSec: number): string {
   const suffix = elapsedSec >= 3 ? ` (${elapsedSec}s)` : '';
   if (elapsedSec >= 25) {
-    return `检索链条较长或当前网络较慢，仍在努力核查中...${suffix}`;
+    return tr(`检索链条较长或当前网络较慢，仍在努力核查中...${suffix}`, `Long search chain or slow network, still checking...${suffix}`);
   }
   if (elapsedSec >= 10) {
-    return `正在交叉比对多方信源与事件时间线...${suffix}`;
+    return tr(`正在交叉比对多方信源与事件时间线...${suffix}`, `Cross-checking sources and the event timeline...${suffix}`);
   }
-  return `正在通过 Google 搜索与多模态图像交叉核查事实...${suffix}`;
+  return tr(`正在通过 Google 搜索与多模态图像交叉核查事实...${suffix}`, `Fact-checking with Google Search and image analysis...${suffix}`);
 }
 
 function getVerdictIcon(verdict: FactCheckVerdict): IconName {
@@ -459,7 +460,7 @@ function getVerdictIcon(verdict: FactCheckVerdict): IconName {
 
 function cleanVerdictLabel(rawLabel?: string): string {
   const cleaned = (rawLabel || '').replace(/^(?:✅|⚠️|🕒|❌|❓|🔍)\s*/u, '').trim();
-  return cleaned || '暂无法核实';
+  return cleaned || tr('暂无法核实', 'Cannot verify yet');
 }
 
 function renderLoadingCard(card: HTMLElement, onCancel: () => void): () => void {
@@ -488,9 +489,9 @@ function renderLoadingCard(card: HTMLElement, onCancel: () => void): () => void 
   cancelBtn.type = 'button';
   cancelBtn.className = 'xshield-fact-ctrl-btn';
   const cancelTxt = document.createElement('span');
-  cancelTxt.textContent = '取消';
+  cancelTxt.textContent = tr('取消', 'Cancel');
   cancelBtn.append(createIconElement('close', 11), cancelTxt);
-  cancelBtn.title = '取消本次事实核查';
+  cancelBtn.title = tr('取消本次事实核查', 'Cancel this fact check');
   cancelBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     e.preventDefault();
@@ -545,7 +546,7 @@ function renderResultCard(
   badge.className = 'xshield-verdict-badge';
   badge.setAttribute('data-verdict', verdict);
   const badgeText = document.createElement('span');
-  badgeText.textContent = cleanVerdictLabel(customLabel ?? result.verdictLabel);
+  badgeText.textContent = cleanVerdictLabel(customLabel ?? trVerdict(result.verdict, result.verdictLabel));
   badge.append(createIconElement(customLabel ? 'alert' : getVerdictIcon(verdict), 13), badgeText);
 
   const timeEl = document.createElement('span');
@@ -561,7 +562,7 @@ function renderResultCard(
   recheckBtn.type = 'button';
   recheckBtn.className = 'xshield-fact-ctrl-btn';
   const recheckTxt = document.createElement('span');
-  recheckTxt.textContent = '重新核查';
+  recheckTxt.textContent = tr('重新核查', 'Re-check');
   recheckBtn.append(createIconElement('refresh', 12), recheckTxt);
   recheckBtn.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -574,8 +575,8 @@ function renderResultCard(
   closeBtn.type = 'button';
   closeBtn.className = 'xshield-fact-ctrl-btn';
   closeBtn.appendChild(createIconElement('close', 12));
-  closeBtn.title = '关闭核查卡片';
-  closeBtn.setAttribute('aria-label', '关闭核查卡片');
+  closeBtn.title = tr('关闭核查卡片', 'Close fact-check card');
+  closeBtn.setAttribute('aria-label', tr('关闭核查卡片', 'Close fact-check card'));
   closeBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     e.preventDefault();
@@ -628,12 +629,12 @@ function renderErrorCard(
   const fallbackResult: FactCheckResult = {
     tweetId: tweet.tweetId,
     verdict: 'unverified',
-    verdictLabel: '核查请求未完成',
+    verdictLabel: tr('核查请求未完成', 'Fact check did not complete'),
     summary: errorMessage,
     citations: [],
     checkedAt: Date.now(),
   };
-  renderResultCard(article, card, tweet, fallbackResult, btn, '核查请求未完成');
+  renderResultCard(article, card, tweet, fallbackResult, btn, tr('核查请求未完成', 'Fact check did not complete'));
 }
 
 async function triggerFactCheck(
@@ -748,7 +749,7 @@ async function triggerFactCheck(
     const msg =
       err instanceof Error
         ? err.message
-        : '联网事实核查失败，请检查左侧栏「净化设置」中的 API Key 配置。';
+        : tr('联网事实核查失败，请检查左侧栏「净化设置」中的 API Key 配置。', 'Fact check failed. Check the API key in the sidebar "Shield Settings".');
     if (article.getAttribute('data-xshield-tweet-id') === tweet.tweetId && activeCard.isConnected) {
       renderErrorCard(article, activeCard, tweet, msg, btn);
     }
@@ -788,6 +789,12 @@ export function ensureFactCheckButton(
     const card = article.querySelector<HTMLElement>('[data-xshield-ui="fact-card"]');
     const isActiveForCurrent = Boolean(card && card.getAttribute('data-for-tweet') === tweet.tweetId);
     existingBtn.setAttribute('data-active', isActiveForCurrent ? 'true' : 'false');
+    if (existingBtn.getAttribute('data-lang') !== getUiLanguage()) {
+      existingBtn.setAttribute('data-lang', getUiLanguage());
+      existingBtn.title = tr('使用 Google 搜索与多模态识图核查此推文事实', 'Fact-check this post with Google Search and image analysis');
+      const label = existingBtn.querySelector('span:last-child');
+      if (label) label.textContent = tr('核查', 'Fact check');
+    }
     return;
   }
 
@@ -800,8 +807,9 @@ export function ensureFactCheckButton(
   btn.className = 'xshield-fact-btn';
   btn.setAttribute('data-xshield-fact-btn', 'true');
   btn.setAttribute('data-theme', theme);
-  btn.title = '使用 Google 搜索与多模态识图核查此推文事实';
-  btn.innerHTML = `${getIconSvg('searchSpark', 15)}<span>核查</span>`;
+  btn.title = tr('使用 Google 搜索与多模态识图核查此推文事实', 'Fact-check this post with Google Search and image analysis');
+  btn.innerHTML = `${getIconSvg('searchSpark', 15)}<span>${tr('核查', 'Fact check')}</span>`;
+  btn.setAttribute('data-lang', getUiLanguage());
 
   btn.addEventListener('click', (event) => {
     event.stopPropagation();

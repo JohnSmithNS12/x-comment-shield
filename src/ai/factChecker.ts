@@ -9,6 +9,7 @@ import type {
   TweetContext,
 } from '../types';
 import { httpGetBase64Image, httpPostJson } from './http';
+import { tr } from '../i18n';
 
 const GEMINI_INTERACTIONS_ENDPOINT =
   'https://generativelanguage.googleapis.com/v1beta/interactions';
@@ -120,25 +121,25 @@ export function formatFactCheckErrorMessage(err: unknown): string {
   const rawMessage = err instanceof Error ? err.message : String(err ?? '');
   const trimmed = rawMessage.trim();
   if (!trimmed) {
-    return '联网事实核查失败，请检查左侧栏「🛡️ 净化设置」中的 API Key 配置。';
+    return tr('联网事实核查失败，请检查左侧栏「🛡️ 净化设置」中的 API Key 配置。', 'Fact check failed. Check the API key in the sidebar "🛡️ Shield Settings".');
   }
 
   const timeoutMatch = /Request timed out after (\d+)ms/i.exec(trimmed);
   if (timeoutMatch) {
     const seconds = Math.max(1, Math.round(Number(timeoutMatch[1]) / 1000));
-    return `联网核查请求超时（已等待 ${seconds} 秒）：可能是当前网络/代理连接较慢，或该推文涉及多轮跨语种检索。请点击右上角「🔄 重新核查」重试。`;
+    return tr(`联网核查请求超时（已等待 ${seconds} 秒）：可能是当前网络/代理连接较慢，或该推文涉及多轮跨语种检索。请点击右上角「🔄 重新核查」重试。`, `Fact check timed out after ${seconds}s: the network/proxy may be slow, or this post needs several rounds of cross-language search. Click "🔄 Re-check" at the top right to try again.`);
   }
 
   if (/Network error while requesting|Failed to fetch|NetworkError/i.test(trimmed)) {
-    return '网络连接中断：无法连接至 AI 核查接口，请检查网络或代理设置后点击「🔄 重新核查」重试。';
+    return tr('网络连接中断：无法连接至 AI 核查接口，请检查网络或代理设置后点击「🔄 重新核查」重试。', 'Connection lost: could not reach the AI fact-check service. Check your network or proxy, then click "🔄 Re-check".');
   }
 
   if (/^HTTP 429\b/i.test(trimmed)) {
-    return `API 调用频率或额度已达上限（${trimmed}），请稍后再试。`;
+    return tr(`API 调用频率或额度已达上限（${trimmed}），请稍后再试。`, `API rate limit or quota reached (${trimmed}). Please try again later.`);
   }
 
   if (/^HTTP (?:500|502|503|504)\b/i.test(trimmed)) {
-    return `AI 核查服务暂时繁忙（${trimmed}），请稍后点击「🔄 重新核查」重试。`;
+    return tr(`AI 核查服务暂时繁忙（${trimmed}），请稍后点击「🔄 重新核查」重试。`, `The AI fact-check service is busy (${trimmed}). Click "🔄 Re-check" in a moment.`);
   }
 
   return trimmed;
@@ -368,7 +369,7 @@ function buildFactCheckPrompt(
       '   - "false": Fabricated, debunked rumor, doctored/AI-faked image claim, or contradicted by solid evidence.',
       '   - "unverified": Pure personal opinion/emotion with no verifiable factual claim, or insufficient public evidence.',
       '4. Return STRICT JSON ONLY (no markdown fences) matching this exact schema:',
-      '{ "verdict": "accurate"|"misleading"|"outdated"|"false"|"unverified", "summary": "2-3 concise sentences in Simplified Chinese summarizing the verification facts and timeline", "sources": [{"title": "Source Title", "url": "https://..."}] }',
+      `{ "verdict": "accurate"|"misleading"|"outdated"|"false"|"unverified", "summary": "2-3 concise sentences in ${tr('Simplified Chinese', 'English')} summarizing the verification facts and timeline", "sources": [{"title": "Source Title", "url": "https://..."}] }`,
     ].join('\n'),
   );
 
@@ -546,7 +547,7 @@ async function runGeminiInteractionsFactCheck(
   const summary =
     (typeof parsed?.summary === 'string' && parsed.summary.trim()) ||
     combinedText.slice(0, 360) ||
-    '已完成联网检索，但暂未提取到明确的核查摘要。';
+    tr('已完成联网检索，但暂未提取到明确的核查摘要。', 'Search finished, but no clear fact-check summary could be extracted.');
 
   const jsonSources = Array.isArray(parsed?.sources) ? parsed.sources : [];
   const citations = deduplicateCitations([
@@ -632,7 +633,7 @@ async function runOpenRouterFactCheck(
   const summary =
     (typeof parsed?.summary === 'string' && parsed.summary.trim()) ||
     rawText.slice(0, 360) ||
-    '已完成联网检索，但暂未提取到明确的核查摘要。';
+    tr('已完成联网检索，但暂未提取到明确的核查摘要。', 'Search finished, but no clear fact-check summary could be extracted.');
 
   const jsonSources = Array.isArray(parsed?.sources) ? parsed.sources : [];
   const citations = deduplicateCitations([...annotationCitations, ...jsonSources]);
@@ -664,7 +665,7 @@ export async function runFactCheck(
   if (settings.provider === 'gemini') {
     if (!geminiKey) {
       throw new Error(
-        '请先在左侧栏「🛡️ 净化设置」中填写 Google Gemini API Key，即可启用 Gemini 4 Hydrogen 联网与识图事实核查。',
+        tr('请先在左侧栏「🛡️ 净化设置」中填写 Google Gemini API Key，即可启用 Gemini 4 Hydrogen 联网与识图事实核查。', 'Add a Google Gemini API key in the sidebar "🛡️ Shield Settings" to enable Gemini 4 Hydrogen fact checking with web search and image analysis.'),
       );
     }
     task = () => runGeminiInteractionsFactCheck(tweet, context, geminiKey, config, signal);
@@ -683,7 +684,7 @@ export async function runFactCheck(
         );
     } else {
       throw new Error(
-        'TypeSafe Jev 仅用于高速评论过滤；请在「🛡️ 净化设置」中补充填写 Google Gemini API Key 或 OpenRouter API Key 以启用联网事实核查。',
+        tr('TypeSafe Jev 仅用于高速评论过滤；请在「🛡️ 净化设置」中补充填写 Google Gemini API Key 或 OpenRouter API Key 以启用联网事实核查。', 'TypeSafe Jev is only used for fast comment filtering. Add a Google Gemini or OpenRouter API key in "🛡️ Shield Settings" to enable fact checking.'),
       );
     }
   } else if (!openrouterKey) {
@@ -691,7 +692,7 @@ export async function runFactCheck(
       task = () => runGeminiInteractionsFactCheck(tweet, context, geminiKey, config, signal);
     } else {
       throw new Error(
-        '请先在左侧栏「🛡️ 净化设置」中填写 OpenRouter API Key（或 Google Gemini API Key）以启用联网事实核查。',
+        tr('请先在左侧栏「🛡️ 净化设置」中填写 OpenRouter API Key（或 Google Gemini API Key）以启用联网事实核查。', 'Add an OpenRouter API key (or a Google Gemini API key) in the sidebar "🛡️ Shield Settings" to enable fact checking.'),
       );
     }
   } else {

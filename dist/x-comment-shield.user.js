@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X Comment Shield - 智能评论净化与事实核查
 // @namespace    https://github.com/x-comment-shield
-// @version      1.0.0
+// @version      1.1.0
 // @author       monkey
 // @description  基于 Gemini Decision 1 与多级漏斗的 X(Twitter) 评论毛玻璃屏蔽与联网多模态事实核查工具
 // @match        https://x.com/*
@@ -779,8 +779,66 @@
       isFocalMainTweet
     };
   }
+  let currentLanguage = "zh";
+  function setUiLanguage(lang) {
+    currentLanguage = lang === "en" ? "en" : "zh";
+  }
+  function getUiLanguage() {
+    return currentLanguage;
+  }
+  function tr(zh, en) {
+    return currentLanguage === "en" ? en : zh;
+  }
+  const REASON_EN = {
+    // AI categories
+    "直球辱骂/人身攻击": "Direct abuse / personal attack",
+    "疑似网评员/极端话术": "Suspected paid troll / extremist talking points",
+    "疑似 AI 生成废话": "Suspected AI-generated slop",
+    "正常讨论/反讽豁免": "Normal discussion / irony (allowed)",
+    "AI 过滤类别均已关闭": "All AI filter categories are off",
+    "AI 未返回分类(已放行)": "AI returned no classification (allowed)",
+    "AI 未返回结果(已放行)": "AI returned no result (allowed)",
+    "AI 网络异常(已放行)": "AI network error (allowed)",
+    "未配置 API Key": "No API key configured",
+    "插件已暂停": "Shield is paused",
+    // Local rules
+    "主贴放行": "Main post (allowed)",
+    "白名单放行": "Whitelisted (allowed)",
+    "已关注账号放行": "Followed account (allowed)",
+    "云端黑名单拦截": "Blocked by cloud blacklist",
+    "本地黑名单拦截": "Blocked by local blacklist",
+    "命中关键词白名单放行": "Matched whitelist keyword (allowed)",
+    "ID 含中国国旗拦截": "Blocked: 🇨🇳 in name or handle",
+    "命中自定义屏蔽词": "Matched custom block word",
+    "高危网评/水军号拦截": "Blocked: high-risk troll account",
+    "高危垃圾引流机器人": "Blocked: high-risk spam bot",
+    "短评无害放行": "Harmless short reply (allowed)",
+    "手动白名单放行": "Manually whitelisted (allowed)",
+    // Blacklist entry reasons
+    "违规账号": "Violating account",
+    "云端共享黑名单": "Cloud shared blacklist",
+    "备份导入": "Imported from backup",
+    "设置面板手动拉黑": "Blocked manually in settings",
+    "违规拦截": "Violation"
+  };
+  function trReason(label) {
+    if (currentLanguage !== "en" || !label) return label;
+    return REASON_EN[label] ?? label;
+  }
+  const VERDICT_EN = {
+    accurate: "✅ Largely accurate",
+    misleading: "⚠️ Exaggerated or out of context",
+    outdated: "🕒 Old news / recycled image",
+    false: "❌ Unsupported or false",
+    unverified: "❓ Cannot verify yet"
+  };
+  function trVerdict(verdict, storedLabel) {
+    if (currentLanguage !== "en" || !verdict) return storedLabel;
+    return VERDICT_EN[verdict] ?? storedLabel;
+  }
   const DEFAULT_SETTINGS = {
     enabled: true,
+    uiLanguage: "zh",
     provider: "gemini",
     geminiApiKey: "",
     jevApiKey: "",
@@ -795,7 +853,9 @@
       custom_keyword: true
     },
     autoWhitelistFollowing: true,
+    // Off by default: AI false positives would otherwise become silent permanent blocks.
     autoBlacklistStrikes: 0,
+    // Off by default: hides accounts by identity rather than by what they wrote.
     blockChinaFlagInId: false,
     whitelistKeywordsEnabled: true,
     whitelistKeywords: [],
@@ -860,6 +920,7 @@
     }
     return {
       enabled: typeof raw.enabled === "boolean" ? raw.enabled : DEFAULT_SETTINGS.enabled,
+      uiLanguage: raw.uiLanguage === "en" || raw.uiLanguage === "zh" ? raw.uiLanguage : DEFAULT_SETTINGS.uiLanguage,
       provider: raw.provider === "gemini" || raw.provider === "jev" || raw.provider === "openrouter" ? raw.provider : DEFAULT_SETTINGS.provider,
       geminiApiKey: typeof raw.geminiApiKey === "string" ? raw.geminiApiKey : DEFAULT_SETTINGS.geminiApiKey,
       jevApiKey: typeof raw.jevApiKey === "string" ? raw.jevApiKey : DEFAULT_SETTINGS.jevApiKey,
@@ -986,6 +1047,7 @@
     const rawSettings = parseKvJson(readKvRaw(KV_SETTINGS_KEY));
     if (rawSettings) {
       currentSettings = mergeWithDefaultSettings(rawSettings);
+      setUiLanguage(currentSettings.uiLanguage);
     }
     const rawStats = parseKvJson(readKvRaw(KV_STATS_KEY));
     if (rawStats) {
@@ -1175,6 +1237,7 @@
       }
     });
     currentSettings = merged;
+    setUiLanguage(currentSettings.uiLanguage);
     writeKvRaw(KV_SETTINGS_KEY, currentSettings);
     const snapshot = cloneSettings(currentSettings);
     for (const listener of settingsListeners) {
@@ -1443,10 +1506,10 @@
     try {
       parsed = JSON.parse(jsonStr);
     } catch {
-      throw new Error("无效的 JSON 备份文件格式");
+      throw new Error(tr("无效的 JSON 备份文件格式", "Invalid JSON backup file"));
     }
     if (!parsed || typeof parsed !== "object") {
-      throw new Error("备份文件内容必须为 JSON 对象");
+      throw new Error(tr("备份文件内容必须为 JSON 对象", "Backup file must contain a JSON object"));
     }
     const data = parsed;
     let blacklistAdded = 0;
@@ -1899,10 +1962,10 @@
             });
           },
           onerror: (err) => {
-            reject(new Error(`网络请求失败 (${url}): ${String(err)}`));
+            reject(new Error(tr(`网络请求失败 (${url}): ${String(err)}`, `Network request failed (${url}): ${String(err)}`)));
           },
           ontimeout: () => {
-            reject(new Error(`网络请求超时 (${url})`));
+            reject(new Error(tr(`网络请求超时 (${url})`, `Network request timed out (${url})`)));
           }
         });
       });
@@ -2033,14 +2096,14 @@
         headers: { Accept: "application/json, text/plain, */*" }
       });
       if (res.status < 200 || res.status >= 300) {
-        throw new Error(`订阅源拉取失败 (${sub.name || cleanUrl}): HTTP ${res.status}`);
+        throw new Error(tr(`订阅源拉取失败 (${sub.name || cleanUrl}): HTTP ${res.status}`, `Failed to fetch subscription (${sub.name || cleanUrl}): HTTP ${res.status}`));
       }
       if (res.text.length > MAX_SUBSCRIPTION_CHARS) {
-        throw new Error(`订阅源过大，已拒绝 (${sub.name || cleanUrl})`);
+        throw new Error(tr(`订阅源过大，已拒绝 (${sub.name || cleanUrl})`, `Subscription too large, rejected (${sub.name || cleanUrl})`));
       }
       const ids = parseSubscriptionContent(res.text);
       if (ids.length > MAX_IDS_PER_SUBSCRIPTION) {
-        throw new Error(`订阅源条目过多，已拒绝 (${sub.name || cleanUrl}): ${ids.length}`);
+        throw new Error(tr(`订阅源条目过多，已拒绝 (${sub.name || cleanUrl}): ${ids.length}`, `Subscription has too many entries, rejected (${sub.name || cleanUrl}): ${ids.length}`));
       }
       for (const id of ids) {
         allRemoteIds.add(id);
@@ -2063,7 +2126,7 @@
     var _a, _b, _c, _d;
     const token = (_a = settings.gistToken) == null ? void 0 : _a.trim();
     if (!token) {
-      throw new Error("请先填写 GitHub Personal Access Token (需勾选 gist 权限)");
+      throw new Error(tr("请先填写 GitHub Personal Access Token (需勾选 gist 权限)", "Enter a GitHub Personal Access Token first (with gist scope)"));
     }
     const headers = {
       Accept: "application/vnd.github+json",
@@ -2081,7 +2144,7 @@
         }
       );
       if (getRes.status < 200 || getRes.status >= 300) {
-        throw new Error(`读取 GitHub Gist 失败: HTTP ${getRes.status}`);
+        throw new Error(tr(`读取 GitHub Gist 失败: HTTP ${getRes.status}`, `Failed to read GitHub Gist: HTTP ${getRes.status}`));
       }
       const gistData = JSON.parse(getRes.text);
       const remoteFile = (_c = gistData.files) == null ? void 0 : _c[GIST_BACKUP_FILENAME];
@@ -2105,7 +2168,7 @@
         }
       );
       if (patchRes.status < 200 || patchRes.status >= 300) {
-        throw new Error(`更新 GitHub Gist 失败: HTTP ${patchRes.status}`);
+        throw new Error(tr(`更新 GitHub Gist 失败: HTTP ${patchRes.status}`, `Failed to update GitHub Gist: HTTP ${patchRes.status}`));
       }
       const mergedCount2 = getBlacklist().length + getWhitelist().length;
       return {
@@ -2128,12 +2191,12 @@
       })
     });
     if (createRes.status < 200 || createRes.status >= 300) {
-      throw new Error(`创建 GitHub Gist 失败: HTTP ${createRes.status}`);
+      throw new Error(tr(`创建 GitHub Gist 失败: HTTP ${createRes.status}`, `Failed to create GitHub Gist: HTTP ${createRes.status}`));
     }
     const createdGist = JSON.parse(createRes.text);
     const newGistId = (_d = createdGist.id) == null ? void 0 : _d.trim();
     if (!newGistId) {
-      throw new Error("GitHub Gist 创建响应缺少 id 字段");
+      throw new Error(tr("GitHub Gist 创建响应缺少 id 字段", "GitHub Gist create response is missing the id field"));
     }
     await saveSettings({ gistId: newGistId });
     const mergedCount = getBlacklist().length + getWhitelist().length;
@@ -2940,7 +3003,7 @@
       return {
         ok: false,
         latencyMs: 0,
-        message: `请先填写 ${label} API Key`
+        message: tr(`请先填写 ${label} API Key`, `Enter your ${label} API key first`)
       };
     }
     try {
@@ -2967,7 +3030,7 @@
         return {
           ok: true,
           latencyMs: latencyMs2,
-          message: `TypeSafe Jev 连接成功 · ${latencyMs2}ms`
+          message: tr(`TypeSafe Jev 连接成功 · ${latencyMs2}ms`, `TypeSafe Jev connected · ${latencyMs2}ms`)
         };
       }
       if (provider === "openrouter") {
@@ -2992,7 +3055,7 @@
         return {
           ok: true,
           latencyMs: latencyMs2,
-          message: `OpenRouter (${model}) 连接成功 · ${latencyMs2}ms`
+          message: tr(`OpenRouter (${model}) 连接成功 · ${latencyMs2}ms`, `OpenRouter (${model}) connected · ${latencyMs2}ms`)
         };
       }
       const resp = await httpPostJson(
@@ -3015,13 +3078,13 @@
         12e3
       );
       if (!resp || typeof resp !== "object") {
-        throw new Error("响应格式异常");
+        throw new Error(tr("响应格式异常", "Unexpected response format"));
       }
       const latencyMs = Math.max(1, Date.now() - start);
       return {
         ok: true,
         latencyMs,
-        message: `Gemini Decision 1 连接成功 · ${latencyMs}ms`
+        message: tr(`Gemini Decision 1 连接成功 · ${latencyMs}ms`, `Gemini Decision 1 connected · ${latencyMs}ms`)
       };
     } catch (err) {
       const latencyMs = Math.max(1, Date.now() - start);
@@ -3029,7 +3092,7 @@
       return {
         ok: false,
         latencyMs,
-        message: `连接失败: ${errMsg}`
+        message: tr(`连接失败: ${errMsg}`, `Connection failed: ${errMsg}`)
       };
     }
   }
@@ -3497,7 +3560,7 @@
     const dot = document.createElement("span");
     dot.className = "xshield-pending-dot";
     const text = document.createElement("span");
-    text.textContent = "AI 识别中";
+    text.textContent = tr("AI 识别中", "AI checking");
     badge.append(dot, text);
     article.appendChild(badge);
   }
@@ -3514,7 +3577,9 @@
   }
   function formatPillTooltip(decision) {
     const pct = getConfidenceText(decision);
-    return pct ? `${decision.reasonLabel} (${pct}) · 点击查看` : `${decision.reasonLabel} · 点击查看`;
+    const reason = trReason(decision.reasonLabel);
+    const cue = tr("点击查看", "click to view");
+    return pct ? `${reason} (${pct}) · ${cue}` : `${reason} · ${cue}`;
   }
   function populateMaskPill(pill, decision) {
     pill.replaceChildren();
@@ -3523,7 +3588,7 @@
     icon.classList.add("xshield-mask-pill-icon");
     const reasonEl = document.createElement("span");
     reasonEl.className = "xshield-mask-pill-reason";
-    reasonEl.textContent = decision.reasonLabel;
+    reasonEl.textContent = trReason(decision.reasonLabel);
     pill.append(icon, reasonEl);
     const conf = getConfidenceText(decision);
     if (conf) {
@@ -3535,7 +3600,7 @@
     const viewCue = document.createElement("span");
     viewCue.className = "xshield-mask-pill-view";
     const viewTxt = document.createElement("span");
-    viewTxt.textContent = "查看";
+    viewTxt.textContent = tr("查看", "View");
     viewCue.append(viewTxt, createIconElement("chevronRight", 12));
     pill.appendChild(viewCue);
   }
@@ -3575,21 +3640,21 @@
     collapseBtn.className = "xshield-action-btn";
     collapseBtn.setAttribute("data-kind", "collapse");
     const collapseTxt = document.createElement("span");
-    collapseTxt.textContent = "收起";
+    collapseTxt.textContent = tr("收起", "Hide");
     collapseBtn.append(createIconElement("eyeOff", 12), collapseTxt);
     const whitelistBtn = document.createElement("button");
     whitelistBtn.type = "button";
     whitelistBtn.className = "xshield-action-btn";
     whitelistBtn.setAttribute("data-kind", "whitelist");
     const wlTxt = document.createElement("span");
-    wlTxt.textContent = "误判放行";
+    wlTxt.textContent = tr("误判放行", "Not abuse · allow");
     whitelistBtn.append(createIconElement("check", 12), wlTxt);
     const blacklistBtn = document.createElement("button");
     blacklistBtn.type = "button";
     blacklistBtn.className = "xshield-action-btn";
     blacklistBtn.setAttribute("data-kind", "blacklist");
     const blTxt = document.createElement("span");
-    blTxt.textContent = "永久拉黑";
+    blTxt.textContent = tr("永久拉黑", "Block forever");
     blacklistBtn.append(createIconElement("ban", 12), blTxt);
     revealBar.append(collapseBtn, whitelistBtn, blacklistBtn);
     overlay.addEventListener("click", (event) => {
@@ -3631,11 +3696,11 @@
           evaluatedAt: Date.now()
         });
         clearGlassMask(article);
-        showShieldToast(`已将 ${handleDisplay} 加入白名单并解除屏蔽`);
+        showShieldToast(tr(`已将 ${handleDisplay} 加入白名单并解除屏蔽`, `Whitelisted ${handleDisplay} and removed the mask`));
         authorListChangedHandler == null ? void 0 : authorListChangedHandler();
       } catch (err) {
         console.warn("[X-Shield] Failed to whitelist user:", err);
-        showShieldToast("加入白名单失败，请重试");
+        showShieldToast(tr("加入白名单失败，请重试", "Could not add to whitelist, please try again"));
       }
     });
     blacklistBtn.addEventListener("click", async (event) => {
@@ -3666,11 +3731,11 @@
         revealBar.style.display = "none";
         overlay.style.display = "flex";
         article.classList.add("xshield-blurred");
-        showShieldToast(`已永久拉黑 ${handleDisplay} (ID: ${author.userId})`);
+        showShieldToast(tr(`已永久拉黑 ${handleDisplay} (ID: ${author.userId})`, `Permanently blocked ${handleDisplay} (ID: ${author.userId})`));
         authorListChangedHandler == null ? void 0 : authorListChangedHandler();
       } catch (err) {
         console.warn("[X-Shield] Failed to blacklist user:", err);
-        showShieldToast("拉黑操作失败，请重试");
+        showShieldToast(tr("拉黑操作失败，请重试", "Could not block, please try again"));
       }
     });
     article.append(overlay, revealBar);
@@ -3738,21 +3803,21 @@
     const rawMessage = err instanceof Error ? err.message : String(err ?? "");
     const trimmed = rawMessage.trim();
     if (!trimmed) {
-      return "联网事实核查失败，请检查左侧栏「🛡️ 净化设置」中的 API Key 配置。";
+      return tr("联网事实核查失败，请检查左侧栏「🛡️ 净化设置」中的 API Key 配置。", 'Fact check failed. Check the API key in the sidebar "🛡️ Shield Settings".');
     }
     const timeoutMatch = /Request timed out after (\d+)ms/i.exec(trimmed);
     if (timeoutMatch) {
       const seconds = Math.max(1, Math.round(Number(timeoutMatch[1]) / 1e3));
-      return `联网核查请求超时（已等待 ${seconds} 秒）：可能是当前网络/代理连接较慢，或该推文涉及多轮跨语种检索。请点击右上角「🔄 重新核查」重试。`;
+      return tr(`联网核查请求超时（已等待 ${seconds} 秒）：可能是当前网络/代理连接较慢，或该推文涉及多轮跨语种检索。请点击右上角「🔄 重新核查」重试。`, `Fact check timed out after ${seconds}s: the network/proxy may be slow, or this post needs several rounds of cross-language search. Click "🔄 Re-check" at the top right to try again.`);
     }
     if (/Network error while requesting|Failed to fetch|NetworkError/i.test(trimmed)) {
-      return "网络连接中断：无法连接至 AI 核查接口，请检查网络或代理设置后点击「🔄 重新核查」重试。";
+      return tr("网络连接中断：无法连接至 AI 核查接口，请检查网络或代理设置后点击「🔄 重新核查」重试。", 'Connection lost: could not reach the AI fact-check service. Check your network or proxy, then click "🔄 Re-check".');
     }
     if (/^HTTP 429\b/i.test(trimmed)) {
-      return `API 调用频率或额度已达上限（${trimmed}），请稍后再试。`;
+      return tr(`API 调用频率或额度已达上限（${trimmed}），请稍后再试。`, `API rate limit or quota reached (${trimmed}). Please try again later.`);
     }
     if (/^HTTP (?:500|502|503|504)\b/i.test(trimmed)) {
-      return `AI 核查服务暂时繁忙（${trimmed}），请稍后点击「🔄 重新核查」重试。`;
+      return tr(`AI 核查服务暂时繁忙（${trimmed}），请稍后点击「🔄 重新核查」重试。`, `The AI fact-check service is busy (${trimmed}). Click "🔄 Re-check" in a moment.`);
     }
     return trimmed;
   }
@@ -3894,7 +3959,7 @@ ${tweet.text || "(Image-only tweet)"}
         '   - "false": Fabricated, debunked rumor, doctored/AI-faked image claim, or contradicted by solid evidence.',
         '   - "unverified": Pure personal opinion/emotion with no verifiable factual claim, or insufficient public evidence.',
         "4. Return STRICT JSON ONLY (no markdown fences) matching this exact schema:",
-        '{ "verdict": "accurate"|"misleading"|"outdated"|"false"|"unverified", "summary": "2-3 concise sentences in Simplified Chinese summarizing the verification facts and timeline", "sources": [{"title": "Source Title", "url": "https://..."}] }'
+        `{ "verdict": "accurate"|"misleading"|"outdated"|"false"|"unverified", "summary": "2-3 concise sentences in ${tr("Simplified Chinese", "English")} summarizing the verification facts and timeline", "sources": [{"title": "Source Title", "url": "https://..."}] }`
       ].join("\n")
     );
     return lines.join("\n\n");
@@ -4026,7 +4091,7 @@ ${tweet.text || "(Image-only tweet)"}
     const combinedText = textChunks.join("\n").trim();
     const parsed = parseModelFactJson(combinedText);
     const verdict = normalizeVerdict(parsed == null ? void 0 : parsed.verdict);
-    const summary = typeof (parsed == null ? void 0 : parsed.summary) === "string" && parsed.summary.trim() || combinedText.slice(0, 360) || "已完成联网检索，但暂未提取到明确的核查摘要。";
+    const summary = typeof (parsed == null ? void 0 : parsed.summary) === "string" && parsed.summary.trim() || combinedText.slice(0, 360) || tr("已完成联网检索，但暂未提取到明确的核查摘要。", "Search finished, but no clear fact-check summary could be extracted.");
     const jsonSources = Array.isArray(parsed == null ? void 0 : parsed.sources) ? parsed.sources : [];
     const citations = deduplicateCitations([
       ...annotationCitations,
@@ -4086,7 +4151,7 @@ ${tweet.text || "(Image-only tweet)"}
     const annotationCitations = [];
     collectAnnotationCitations(message == null ? void 0 : message.annotations, annotationCitations);
     const verdict = normalizeVerdict(parsed == null ? void 0 : parsed.verdict);
-    const summary = typeof (parsed == null ? void 0 : parsed.summary) === "string" && parsed.summary.trim() || rawText.slice(0, 360) || "已完成联网检索，但暂未提取到明确的核查摘要。";
+    const summary = typeof (parsed == null ? void 0 : parsed.summary) === "string" && parsed.summary.trim() || rawText.slice(0, 360) || tr("已完成联网检索，但暂未提取到明确的核查摘要。", "Search finished, but no clear fact-check summary could be extracted.");
     const jsonSources = Array.isArray(parsed == null ? void 0 : parsed.sources) ? parsed.sources : [];
     const citations = deduplicateCitations([...annotationCitations, ...jsonSources]);
     return {
@@ -4107,7 +4172,7 @@ ${tweet.text || "(Image-only tweet)"}
     if (settings.provider === "gemini") {
       if (!geminiKey) {
         throw new Error(
-          "请先在左侧栏「🛡️ 净化设置」中填写 Google Gemini API Key，即可启用 Gemini 4 Hydrogen 联网与识图事实核查。"
+          tr("请先在左侧栏「🛡️ 净化设置」中填写 Google Gemini API Key，即可启用 Gemini 4 Hydrogen 联网与识图事实核查。", 'Add a Google Gemini API key in the sidebar "🛡️ Shield Settings" to enable Gemini 4 Hydrogen fact checking with web search and image analysis.')
         );
       }
       task = () => runGeminiInteractionsFactCheck(tweet, context, geminiKey, config, signal);
@@ -4125,7 +4190,7 @@ ${tweet.text || "(Image-only tweet)"}
         );
       } else {
         throw new Error(
-          "TypeSafe Jev 仅用于高速评论过滤；请在「🛡️ 净化设置」中补充填写 Google Gemini API Key 或 OpenRouter API Key 以启用联网事实核查。"
+          tr("TypeSafe Jev 仅用于高速评论过滤；请在「🛡️ 净化设置」中补充填写 Google Gemini API Key 或 OpenRouter API Key 以启用联网事实核查。", 'TypeSafe Jev is only used for fast comment filtering. Add a Google Gemini or OpenRouter API key in "🛡️ Shield Settings" to enable fact checking.')
         );
       }
     } else if (!openrouterKey) {
@@ -4133,7 +4198,7 @@ ${tweet.text || "(Image-only tweet)"}
         task = () => runGeminiInteractionsFactCheck(tweet, context, geminiKey, config, signal);
       } else {
         throw new Error(
-          "请先在左侧栏「🛡️ 净化设置」中填写 OpenRouter API Key（或 Google Gemini API Key）以启用联网事实核查。"
+          tr("请先在左侧栏「🛡️ 净化设置」中填写 OpenRouter API Key（或 Google Gemini API Key）以启用联网事实核查。", 'Add an OpenRouter API key (or a Google Gemini API key) in the sidebar "🛡️ Shield Settings" to enable fact checking.')
         );
       }
     } else {
@@ -4566,12 +4631,12 @@ ${tweet.text || "(Image-only tweet)"}
   function formatLoadingLabel(elapsedSec) {
     const suffix = elapsedSec >= 3 ? ` (${elapsedSec}s)` : "";
     if (elapsedSec >= 25) {
-      return `检索链条较长或当前网络较慢，仍在努力核查中...${suffix}`;
+      return tr(`检索链条较长或当前网络较慢，仍在努力核查中...${suffix}`, `Long search chain or slow network, still checking...${suffix}`);
     }
     if (elapsedSec >= 10) {
-      return `正在交叉比对多方信源与事件时间线...${suffix}`;
+      return tr(`正在交叉比对多方信源与事件时间线...${suffix}`, `Cross-checking sources and the event timeline...${suffix}`);
     }
-    return `正在通过 Google 搜索与多模态图像交叉核查事实...${suffix}`;
+    return tr(`正在通过 Google 搜索与多模态图像交叉核查事实...${suffix}`, `Fact-checking with Google Search and image analysis...${suffix}`);
   }
   function getVerdictIcon(verdict) {
     if (verdict === "accurate") return "check";
@@ -4582,7 +4647,7 @@ ${tweet.text || "(Image-only tweet)"}
   }
   function cleanVerdictLabel(rawLabel) {
     const cleaned = (rawLabel || "").replace(/^(?:✅|⚠️|🕒|❌|❓|🔍)\s*/u, "").trim();
-    return cleaned || "暂无法核实";
+    return cleaned || tr("暂无法核实", "Cannot verify yet");
   }
   function renderLoadingCard(card, onCancel) {
     card.replaceChildren();
@@ -4603,9 +4668,9 @@ ${tweet.text || "(Image-only tweet)"}
     cancelBtn.type = "button";
     cancelBtn.className = "xshield-fact-ctrl-btn";
     const cancelTxt = document.createElement("span");
-    cancelTxt.textContent = "取消";
+    cancelTxt.textContent = tr("取消", "Cancel");
     cancelBtn.append(createIconElement("close", 11), cancelTxt);
-    cancelBtn.title = "取消本次事实核查";
+    cancelBtn.title = tr("取消本次事实核查", "Cancel this fact check");
     cancelBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       e.preventDefault();
@@ -4644,7 +4709,7 @@ ${tweet.text || "(Image-only tweet)"}
     badge.className = "xshield-verdict-badge";
     badge.setAttribute("data-verdict", verdict);
     const badgeText = document.createElement("span");
-    badgeText.textContent = cleanVerdictLabel(customLabel ?? result.verdictLabel);
+    badgeText.textContent = cleanVerdictLabel(customLabel ?? trVerdict(result.verdict, result.verdictLabel));
     badge.append(createIconElement(customLabel ? "alert" : getVerdictIcon(verdict), 13), badgeText);
     const timeEl = document.createElement("span");
     timeEl.className = "xshield-fact-time";
@@ -4656,7 +4721,7 @@ ${tweet.text || "(Image-only tweet)"}
     recheckBtn.type = "button";
     recheckBtn.className = "xshield-fact-ctrl-btn";
     const recheckTxt = document.createElement("span");
-    recheckTxt.textContent = "重新核查";
+    recheckTxt.textContent = tr("重新核查", "Re-check");
     recheckBtn.append(createIconElement("refresh", 12), recheckTxt);
     recheckBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -4668,8 +4733,8 @@ ${tweet.text || "(Image-only tweet)"}
     closeBtn.type = "button";
     closeBtn.className = "xshield-fact-ctrl-btn";
     closeBtn.appendChild(createIconElement("close", 12));
-    closeBtn.title = "关闭核查卡片";
-    closeBtn.setAttribute("aria-label", "关闭核查卡片");
+    closeBtn.title = tr("关闭核查卡片", "Close fact-check card");
+    closeBtn.setAttribute("aria-label", tr("关闭核查卡片", "Close fact-check card"));
     closeBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       e.preventDefault();
@@ -4709,12 +4774,12 @@ ${tweet.text || "(Image-only tweet)"}
     const fallbackResult = {
       tweetId: tweet.tweetId,
       verdict: "unverified",
-      verdictLabel: "核查请求未完成",
+      verdictLabel: tr("核查请求未完成", "Fact check did not complete"),
       summary: errorMessage,
       citations: [],
       checkedAt: Date.now()
     };
-    renderResultCard(article, card, tweet, fallbackResult, btn, "核查请求未完成");
+    renderResultCard(article, card, tweet, fallbackResult, btn, tr("核查请求未完成", "Fact check did not complete"));
   }
   async function triggerFactCheck(article, tweet, btn, forceRefresh = false) {
     const actionGroup = findMainActionGroup(article);
@@ -4801,7 +4866,7 @@ ${tweet.text || "(Image-only tweet)"}
       if (controller.signal.aborted || err instanceof Error && err.name === "AbortError") {
         return;
       }
-      const msg = err instanceof Error ? err.message : "联网事实核查失败，请检查左侧栏「净化设置」中的 API Key 配置。";
+      const msg = err instanceof Error ? err.message : tr("联网事实核查失败，请检查左侧栏「净化设置」中的 API Key 配置。", 'Fact check failed. Check the API key in the sidebar "Shield Settings".');
       if (article.getAttribute("data-xshield-tweet-id") === tweet.tweetId && activeCard.isConnected) {
         renderErrorCard(article, activeCard, tweet, msg, btn);
       }
@@ -4828,6 +4893,12 @@ ${tweet.text || "(Image-only tweet)"}
       const card = article.querySelector('[data-xshield-ui="fact-card"]');
       const isActiveForCurrent = Boolean(card && card.getAttribute("data-for-tweet") === tweet.tweetId);
       existingBtn.setAttribute("data-active", isActiveForCurrent ? "true" : "false");
+      if (existingBtn.getAttribute("data-lang") !== getUiLanguage()) {
+        existingBtn.setAttribute("data-lang", getUiLanguage());
+        existingBtn.title = tr("使用 Google 搜索与多模态识图核查此推文事实", "Fact-check this post with Google Search and image analysis");
+        const label = existingBtn.querySelector("span:last-child");
+        if (label) label.textContent = tr("核查", "Fact check");
+      }
       return;
     }
     const wrap = document.createElement("div");
@@ -4838,8 +4909,9 @@ ${tweet.text || "(Image-only tweet)"}
     btn.className = "xshield-fact-btn";
     btn.setAttribute("data-xshield-fact-btn", "true");
     btn.setAttribute("data-theme", theme);
-    btn.title = "使用 Google 搜索与多模态识图核查此推文事实";
-    btn.innerHTML = `${getIconSvg("searchSpark", 15)}<span>核查</span>`;
+    btn.title = tr("使用 Google 搜索与多模态识图核查此推文事实", "Fact-check this post with Google Search and image analysis");
+    btn.innerHTML = `${getIconSvg("searchSpark", 15)}<span>${tr("核查", "Fact check")}</span>`;
+    btn.setAttribute("data-lang", getUiLanguage());
     btn.addEventListener("click", (event) => {
       event.stopPropagation();
       event.preventDefault();
@@ -4864,6 +4936,7 @@ ${tweet.text || "(Image-only tweet)"}
   let panelCallbacks = {};
   let renderCurrentTabFn = null;
   let escListenerBound = false;
+  let settingsListenerBound = false;
   const PRESET_SUBSCRIPTION_TEMPLATES = [];
   function ensureSidebarStyles() {
     if (typeof document === "undefined") return;
@@ -4952,6 +5025,9 @@ ${tweet.text || "(Image-only tweet)"}
     if (existing) {
       existing.setAttribute("data-theme", theme);
       existing.setAttribute("data-compact", isCompact ? "true" : "false");
+      existing.title = tr("净化设置 (X Comment Shield)", "Shield Settings (X Comment Shield)");
+      const existingLabel = existing.querySelector(".xshield-sidebar-label");
+      if (existingLabel) existingLabel.textContent = tr("净化设置", "Shield Settings");
       return;
     }
     existing = document.createElement("button");
@@ -4960,13 +5036,13 @@ ${tweet.text || "(Image-only tweet)"}
     existing.setAttribute("data-xshield-nav-item", "true");
     existing.setAttribute("data-theme", theme);
     existing.setAttribute("data-compact", isCompact ? "true" : "false");
-    existing.title = "净化设置 (X Comment Shield)";
+    existing.title = tr("净化设置 (X Comment Shield)", "Shield Settings (X Comment Shield)");
     const icon = document.createElement("span");
     icon.className = "xshield-sidebar-icon";
     icon.appendChild(createIconElement("shield", 22));
     const label = document.createElement("span");
     label.className = "xshield-sidebar-label";
-    label.textContent = "净化设置";
+    label.textContent = tr("净化设置", "Shield Settings");
     existing.append(icon, label);
     existing.addEventListener("click", (e) => {
       e.preventDefault();
@@ -4985,7 +5061,7 @@ ${tweet.text || "(Image-only tweet)"}
     }
     if (headerStatusDotRef && headerStatusTextRef) {
       headerStatusDotRef.setAttribute("data-on", enabled ? "true" : "false");
-      headerStatusTextRef.textContent = enabled ? "守护中" : "已暂停";
+      headerStatusTextRef.textContent = enabled ? tr("守护中", "Active") : tr("已暂停", "Paused");
     }
   }
   function refreshFloatingBadgeStats() {
@@ -4996,6 +5072,9 @@ ${tweet.text || "(Image-only tweet)"}
     floatingCountRef.textContent = String(totalBlocked);
   }
   function openSettingsPanel(tab) {
+    if (tab) {
+      activeTab = tab;
+    }
     if (!shadowRootRef || !document.getElementById(HOST_ID)) {
       initSettingsPanel(panelCallbacks);
     }
@@ -6417,7 +6496,7 @@ ${tweet.text || "(Image-only tweet)"}
     const setEyeContent = (visible) => {
       eyeBtn.replaceChildren();
       const txt = document.createElement("span");
-      txt.textContent = visible ? "隐藏" : "显示";
+      txt.textContent = visible ? tr("隐藏", "Hide") : tr("显示", "Show");
       eyeBtn.append(createIconElement(visible ? "eyeOff" : "eye", 13), txt);
     };
     setEyeContent(false);
@@ -6449,14 +6528,14 @@ ${tweet.text || "(Image-only tweet)"}
     mEyebrow.className = "section-eyebrow";
     mEyebrow.textContent = "PROTECTION ENGINE";
     const mTitle = document.createElement("strong");
-    mTitle.textContent = "启用 X Comment Shield 智能评论净化";
+    mTitle.textContent = tr("启用 X Comment Shield 智能评论净化", "Enable X Comment Shield comment filtering");
     const mDesc = document.createElement("span");
-    mDesc.textContent = "开启后自动对评论区执行多级漏斗过滤与液态毛玻璃防剧透遮罩";
+    mDesc.textContent = tr("开启后自动对评论区执行多级漏斗过滤与液态毛玻璃防剧透遮罩", "Filters replies through multiple layers and covers flagged ones with a frosted-glass mask");
     masterText.append(mEyebrow, mTitle, mDesc);
     const masterToggle = createSwitch(settings.enabled, async (checked) => {
       await saveSettings({ enabled: checked });
       syncPanelThemeAndStatus();
-      showShieldToast(checked ? "已开启智能评论净化" : "已暂停评论净化");
+      showShieldToast(checked ? tr("已开启智能评论净化", "Comment filtering enabled") : tr("已暂停评论净化", "Comment filtering paused"));
     });
     masterRow.append(masterText, masterToggle);
     masterCard.appendChild(masterRow);
@@ -6464,26 +6543,26 @@ ${tweet.text || "(Image-only tweet)"}
     engineCard.className = "card";
     const eHeader = document.createElement("div");
     eHeader.className = "card-title";
-    eHeader.appendChild(createCardHeading("bolt", "AI 语义识别与联网核查引擎"));
+    eHeader.appendChild(createCardHeading("bolt", tr("AI 语义识别与联网核查引擎", "AI filtering & fact-check engine")));
     const providerLabel = document.createElement("span");
     providerLabel.className = "field-label";
-    providerLabel.textContent = "选择服务模式";
+    providerLabel.textContent = tr("选择服务模式", "Choose a provider");
     const providerChoices = [
       {
         value: "gemini",
         name: "Google Gemini",
-        badge: "单 Key 推荐",
-        sub: "Gemini Decision 1 过滤 + Gemini 4 Hydrogen 联网核查"
+        badge: tr("单 Key 推荐", "Recommended · 1 key"),
+        sub: tr("Gemini Decision 1 过滤 + Gemini 4 Hydrogen 联网核查", "Gemini Decision 1 filtering + Gemini 4 Hydrogen fact checks")
       },
       {
         value: "jev",
         name: "TypeSafe Jev",
-        sub: "极速并行分类 + 可选 Gemini 联网核查"
+        sub: tr("极速并行分类 + 可选 Gemini 联网核查", "Fast parallel classification + optional Gemini fact checks")
       },
       {
         value: "openrouter",
         name: "OpenRouter",
-        sub: "多模型聚合网关 (支持自定义模型)"
+        sub: tr("多模型聚合网关 (支持自定义模型)", "Multi-model gateway (custom models supported)")
       }
     ];
     const providerGrid = document.createElement("div");
@@ -6521,13 +6600,13 @@ ${tweet.text || "(Image-only tweet)"}
     if (settings.provider === "gemini") {
       const info = document.createElement("p");
       info.className = "card-desc";
-      info.textContent = "仅需填写 1 个免费或付费 Gemini API Key，即可同时驱动 gemini-decision-1 与 gemini-4-hydrogen 联网多模态核查。";
+      info.textContent = tr("仅需填写 1 个免费或付费 Gemini API Key，即可同时驱动 gemini-decision-1 与 gemini-4-hydrogen 联网多模态核查。", "One free or paid Gemini API key powers both gemini-decision-1 filtering and gemini-4-hydrogen fact checks.");
       const keyLabel = document.createElement("label");
       keyLabel.className = "field-label";
       keyLabel.textContent = "Google Gemini API Key";
       const pwdField = createPasswordWithEye(
         settings.geminiApiKey,
-        "粘贴 AIzaSy... 开头的 API Key",
+        tr("粘贴 AIzaSy... 开头的 API Key", "Paste your API key (starts with AIzaSy...)"),
         async (val) => {
           currentDraft.geminiApiKey = val;
           await saveSettings({ geminiApiKey: val });
@@ -6537,10 +6616,10 @@ ${tweet.text || "(Image-only tweet)"}
     } else if (settings.provider === "jev") {
       const jevLabel = document.createElement("label");
       jevLabel.className = "field-label";
-      jevLabel.textContent = "TypeSafe Jev API Key (用于评论极速过滤)";
+      jevLabel.textContent = tr("TypeSafe Jev API Key (用于评论极速过滤)", "TypeSafe Jev API key (fast comment filtering)");
       const jevField = createPasswordWithEye(
         settings.jevApiKey,
-        "粘贴 TypeSafe Jev Key",
+        tr("粘贴 TypeSafe Jev Key", "Paste your TypeSafe Jev key"),
         async (val) => {
           currentDraft.jevApiKey = val;
           await saveSettings({ jevApiKey: val });
@@ -6548,10 +6627,10 @@ ${tweet.text || "(Image-only tweet)"}
       );
       const gemFallbackLabel = document.createElement("label");
       gemFallbackLabel.className = "field-label";
-      gemFallbackLabel.textContent = "可选：Google Gemini API Key (用于「核查」联网识图事实核查)";
+      gemFallbackLabel.textContent = tr("可选：Google Gemini API Key (用于「核查」联网识图事实核查)", "Optional: Google Gemini API key (for fact checks)");
       const gemField = createPasswordWithEye(
         settings.geminiApiKey,
-        "可选：填入 AIzaSy... 以启用 Gemini 4 Hydrogen 联网核查",
+        tr("可选：填入 AIzaSy... 以启用 Gemini 4 Hydrogen 联网核查", "Optional: paste AIzaSy... to enable Gemini 4 Hydrogen fact checks"),
         async (val) => {
           currentDraft.geminiApiKey = val;
           await saveSettings({ geminiApiKey: val });
@@ -6564,7 +6643,7 @@ ${tweet.text || "(Image-only tweet)"}
       orLabel.textContent = "OpenRouter API Key";
       const orField = createPasswordWithEye(
         settings.openrouterApiKey,
-        "粘贴 sk-or-v1-... 开头的 API Key",
+        tr("粘贴 sk-or-v1-... 开头的 API Key", "Paste your API key (starts with sk-or-v1-...)"),
         async (val) => {
           currentDraft.openrouterApiKey = val;
           await saveSettings({ openrouterApiKey: val });
@@ -6575,7 +6654,7 @@ ${tweet.text || "(Image-only tweet)"}
       const fmWrap = document.createElement("div");
       const filterModelLabel = document.createElement("label");
       filterModelLabel.className = "field-label";
-      filterModelLabel.textContent = "评论过滤模型";
+      filterModelLabel.textContent = tr("评论过滤模型", "Comment filter model");
       const filterModelInput = document.createElement("input");
       filterModelInput.type = "text";
       filterModelInput.value = settings.openrouterFilterModel || "google/gemini-3.5-flash-lite";
@@ -6588,7 +6667,7 @@ ${tweet.text || "(Image-only tweet)"}
       const factWrap = document.createElement("div");
       const factModelLabel = document.createElement("label");
       factModelLabel.className = "field-label";
-      factModelLabel.textContent = "联网事实核查模型";
+      factModelLabel.textContent = tr("联网事实核查模型", "Fact-check model");
       const factModelInput = document.createElement("input");
       factModelInput.type = "text";
       factModelInput.value = settings.openrouterFactModel || "google/gemini-4-hydrogen:online";
@@ -6612,7 +6691,7 @@ ${tweet.text || "(Image-only tweet)"}
     const setTestBtnState = (testing) => {
       testBtn.replaceChildren();
       const txt = document.createElement("span");
-      txt.textContent = testing ? "正在测试连接..." : "一键测试连接";
+      txt.textContent = testing ? tr("正在测试连接...", "Testing...") : tr("一键测试连接", "Test connection");
       testBtn.append(createIconElement(testing ? "refresh" : "bolt", 14), txt);
     };
     setTestBtnState(false);
@@ -6626,19 +6705,19 @@ ${tweet.text || "(Image-only tweet)"}
       setTestBtnState(true);
       testStatus.style.display = "flex";
       testStatus.className = "status-banner status-info";
-      testStatus.textContent = "正在连接 AI 接口验证密钥有效性...";
+      testStatus.textContent = tr("正在连接 AI 接口验证密钥有效性...", "Contacting the AI service to check your key...");
       try {
         const res = await testAiConnection(merged);
         if (res.ok) {
           testStatus.className = "status-banner status-ok";
-          testStatus.textContent = `连接成功 · ${res.latencyMs}ms (${res.message || "工作正常"})`;
+          testStatus.textContent = tr(`连接成功 · ${res.latencyMs}ms (${res.message || "工作正常"})`, `Connected · ${res.latencyMs}ms (${res.message || "working"})`);
         } else {
           testStatus.className = "status-banner status-err";
-          testStatus.textContent = `连接失败 · ${res.message || "请检查 API Key 是否正确"}`;
+          testStatus.textContent = tr(`连接失败 · ${res.message || "请检查 API Key 是否正确"}`, `Connection failed · ${res.message || "check that the API key is correct"}`);
         }
       } catch (err) {
         testStatus.className = "status-banner status-err";
-        testStatus.textContent = `测试异常：${err instanceof Error ? err.message : String(err)}`;
+        testStatus.textContent = tr(`测试异常：${err instanceof Error ? err.message : String(err)}`, `Test error: ${err instanceof Error ? err.message : String(err)}`);
       } finally {
         testBtn.disabled = false;
         setTestBtnState(false);
@@ -6652,12 +6731,42 @@ ${tweet.text || "(Image-only tweet)"}
       getKeyLink.target = "_blank";
       getKeyLink.rel = "noopener noreferrer";
       const lkTxt = document.createElement("span");
-      lkTxt.textContent = "前往 Google AI Studio 免费获取 Key";
+      lkTxt.textContent = tr("前往 Google AI Studio 免费获取 Key", "Get a free key from Google AI Studio");
       getKeyLink.append(createIconElement("external", 13), lkTxt);
       testRow.appendChild(getKeyLink);
     }
     engineCard.append(testRow, testStatus);
-    container.append(masterCard, engineCard);
+    const langCard = document.createElement("div");
+    langCard.className = "card";
+    const langText = document.createElement("div");
+    langText.className = "row-label";
+    const langTitle = document.createElement("strong");
+    langTitle.textContent = "界面语言 / Language";
+    const langDesc = document.createElement("span");
+    langDesc.textContent = tr(
+      "设置面板、评论遮罩、核查卡片与核查摘要的显示语言",
+      "Language for the settings panel, comment masks, fact-check cards and summaries"
+    );
+    langText.append(langTitle, langDesc);
+    const langCapsule = createGlidingCapsule(
+      [
+        { key: "zh", label: "中文" },
+        { key: "en", label: "English" }
+      ],
+      settings.uiLanguage,
+      async (val) => {
+        if (val === getSettings().uiLanguage) return;
+        await saveSettings({ uiLanguage: val });
+        setTimeout(() => {
+          rebuildSettingsPanel();
+          ensureSidebarTrigger();
+          showShieldToast(tr("界面语言已切换为中文", "Interface language set to English"));
+        }, 180);
+      },
+      "language"
+    );
+    langCard.append(langText, langCapsule.element);
+    container.append(masterCard, langCard, engineCard);
   }
   function renderRulesTab(container) {
     const settings = getSettings();
@@ -6667,11 +6776,11 @@ ${tweet.text || "(Image-only tweet)"}
     strictCard.className = "card";
     const sHeader = document.createElement("div");
     sHeader.className = "card-title";
-    sHeader.appendChild(createCardHeading("sliders", "判定严格度"));
+    sHeader.appendChild(createCardHeading("sliders", tr("判定严格度", "Strictness")));
     const strictLevels = [
-      { key: "relaxed", label: "宽松", desc: "仅拦截直球辱骂与高确定性刷屏，最大程度保留辩论自由。" },
-      { key: "standard", label: "标准 · 推荐", desc: "结合原帖语境豁免「反讽 / 高级黑 / 引用批评」，精准屏蔽恶意回复。" },
-      { key: "strict", label: "严格", desc: "更积极折叠阴阳怪气、引战煽动与低质灌水，适合清净阅读。" }
+      { key: "relaxed", label: tr("宽松", "Relaxed"), desc: tr("仅拦截直球辱骂与高确定性刷屏，最大程度保留辩论自由。", "Only masks direct abuse and obvious spam; keeps debate as open as possible.") },
+      { key: "standard", label: tr("标准 · 推荐", "Standard"), desc: tr("结合原帖语境豁免「反讽 / 高级黑 / 引用批评」，精准屏蔽恶意回复。", "Recommended. Uses the original post as context to allow irony and critical quoting, and masks hostile replies.") },
+      { key: "strict", label: tr("严格", "Strict"), desc: tr("更积极折叠阴阳怪气、引战煽动与低质灌水，适合清净阅读。", "Masks snark, flame-baiting and low-effort spam more aggressively for a quieter feed.") }
     ];
     const currentStrict = strictLevels.find((l) => l.key === settings.strictness) ?? strictLevels[1];
     const sHint = document.createElement("p");
@@ -6692,15 +6801,15 @@ ${tweet.text || "(Image-only tweet)"}
     safetyCard.className = "card";
     const sfHeader = document.createElement("div");
     sfHeader.className = "card-title";
-    sfHeader.appendChild(createCardHeading("check", "防误伤与自动拉黑策略"));
+    sfHeader.appendChild(createCardHeading("check", tr("防误伤与自动拉黑策略", "False-positive protection & auto-blacklist")));
     const followRow = document.createElement("div");
     followRow.className = "row-between";
     const followLbl = document.createElement("div");
     followLbl.className = "row-label";
     const fSt = document.createElement("strong");
-    fSt.textContent = "自动豁免我已关注的账号 (推荐)";
+    fSt.textContent = tr("自动豁免我已关注的账号 (推荐)", "Always allow accounts I follow (recommended)");
     const fSp = document.createElement("span");
-    fSp.textContent = "Following 好友直接放行，零误伤且省额度";
+    fSp.textContent = tr("Following 好友直接放行，零误伤且省额度", "Replies from accounts you follow are never masked and cost no AI quota");
     followLbl.append(fSt, fSp);
     followRow.append(
       followLbl,
@@ -6711,13 +6820,13 @@ ${tweet.text || "(Image-only tweet)"}
     const strikeLabel = document.createElement("span");
     strikeLabel.className = "field-label";
     strikeLabel.style.marginBottom = "0";
-    strikeLabel.textContent = "自动记入永久黑名单阈值";
+    strikeLabel.textContent = tr("自动记入永久黑名单阈值", "Auto-blacklist after this many AI flags");
     const strikeCapsule = createGlidingCapsule(
       [
-        { key: 1, label: "1 次" },
-        { key: 2, label: "2 次" },
-        { key: 3, label: "3 次" },
-        { key: 0, label: "关闭·默认" }
+        { key: 1, label: tr("1 次", "1 flag") },
+        { key: 2, label: tr("2 次", "2 flags") },
+        { key: 3, label: tr("3 次", "3 flags") },
+        { key: 0, label: tr("关闭·默认", "Off · default") }
       ],
       settings.autoBlacklistStrikes,
       async (val) => {
@@ -6731,64 +6840,64 @@ ${tweet.text || "(Image-only tweet)"}
     catCard.className = "card";
     const cHeader = document.createElement("div");
     cHeader.className = "card-title";
-    cHeader.appendChild(createCardHeading("shield", "净化类别与交互按钮开关"));
+    cHeader.appendChild(createCardHeading("shield", tr("净化类别与交互按钮开关", "Filter categories & buttons")));
     catCard.appendChild(cHeader);
     const switchGrid = document.createElement("div");
     switchGrid.className = "switch-grid-2col";
     const categoryItems = [
       {
-        title: "直球辱骂与人身攻击",
-        desc: "拦截脏话咒骂（自动区分引用批评）",
+        title: tr("直球辱骂与人身攻击", "Direct abuse & personal attacks"),
+        desc: tr("拦截脏话咒骂（自动区分引用批评）", "Masks insults and slurs (quoting to criticize is allowed)"),
         checked: settings.categories.direct_abuse,
         onToggle: async (v) => {
           await saveSettings({ categories: { ...getSettings().categories, direct_abuse: v } });
         }
       },
       {
-        title: "歪曲事实 / 网评员与极端言论",
-        desc: "识别洗地控评话术及水军矩阵回复",
+        title: tr("歪曲事实 / 网评员与极端言论", "Distortion / paid trolls & extremist talk"),
+        desc: tr("识别洗地控评话术及水军矩阵回复", "Detects coordinated talking points and troll-farm replies"),
         checked: settings.categories.propaganda_troll,
         onToggle: async (v) => {
           await saveSettings({ categories: { ...getSettings().categories, propaganda_troll: v } });
         }
       },
       {
-        title: "AI 生成废话 (AI Slop)",
-        desc: "折叠复读机总结与骗互动机器人评论",
+        title: tr("AI 生成废话 (AI Slop)", "AI-generated slop"),
+        desc: tr("折叠复读机总结与骗互动机器人评论", "Masks parroted summaries and engagement-bait bot replies"),
         checked: settings.categories.ai_slop,
         onToggle: async (v) => {
           await saveSettings({ categories: { ...getSettings().categories, ai_slop: v } });
         }
       },
       {
-        title: "屏蔽 ID / 昵称含中国国旗 🇨🇳",
-        desc: "本地 0 延迟拦截（已关注与白名单除外）",
+        title: tr("屏蔽 ID / 昵称含中国国旗 🇨🇳", "Mask accounts with 🇨🇳 in name or handle"),
+        desc: tr("本地 0 延迟拦截（已关注与白名单除外）", "Local, instant (followed and whitelisted accounts excepted)"),
         checked: settings.blockChinaFlagInId,
         onToggle: async (v) => {
           await saveSettings({ blockChinaFlagInId: v });
-          showShieldToast(v ? "已开启：屏蔽 ID 含中国国旗 🇨🇳" : "已关闭：屏蔽 ID 含中国国旗 🇨🇳");
+          showShieldToast(v ? tr("已开启：屏蔽 ID 含中国国旗 🇨🇳", "On: mask accounts with 🇨🇳 in name") : tr("已关闭：屏蔽 ID 含中国国旗 🇨🇳", "Off: mask accounts with 🇨🇳 in name"));
         }
       },
       {
-        title: "关键词白名单豁免",
-        desc: "命中「关键词白名单」直接放行 (0 Token)",
+        title: tr("关键词白名单豁免", "Whitelist keywords"),
+        desc: tr("命中「关键词白名单」直接放行 (0 Token)", "Replies matching a whitelist keyword are always allowed (no AI cost)"),
         checked: settings.whitelistKeywordsEnabled,
         onToggle: async (v) => {
           await saveSettings({ whitelistKeywordsEnabled: v });
-          showShieldToast(v ? "已开启关键词白名单豁免" : "已暂停关键词白名单豁免");
+          showShieldToast(v ? tr("已开启关键词白名单豁免", "Whitelist keywords on") : tr("已暂停关键词白名单豁免", "Whitelist keywords paused"));
         }
       },
       {
-        title: "自定义屏蔽词",
-        desc: "本地 0 延迟匹配自定义词与正则",
+        title: tr("自定义屏蔽词", "Custom block words"),
+        desc: tr("本地 0 延迟匹配自定义词与正则", "Local, instant matching of your words and regexes"),
         checked: settings.categories.custom_keyword,
         onToggle: async (v) => {
           await saveSettings({ categories: { ...getSettings().categories, custom_keyword: v } });
         }
       },
       {
-        title: "显示推文行内「核查」按钮",
-        desc: "在每条推文底部操作栏显示「核查」按钮，一键调用 Google 搜索与多模态识图查证真伪",
+        title: tr("显示推文行内「核查」按钮", 'Show the "Fact check" button on posts'),
+        desc: tr("在每条推文底部操作栏显示「核查」按钮，一键调用 Google 搜索与多模态识图查证真伪", 'Adds a "Fact check" button to each post that verifies it with Google Search and image analysis'),
         checked: settings.showFactCheckButton,
         onToggle: async (v) => {
           await saveSettings({ showFactCheckButton: v });
@@ -6819,21 +6928,21 @@ ${tweet.text || "(Image-only tweet)"}
     saveWlKwBtn.type = "button";
     saveWlKwBtn.className = "btn btn-outline-blue btn-sm";
     const wlSaveTxt = document.createElement("span");
-    wlSaveTxt.textContent = "保存";
+    wlSaveTxt.textContent = tr("保存", "Save");
     saveWlKwBtn.append(createIconElement("check", 12), wlSaveTxt);
-    wlKwHeader.append(createCardHeading("check", "关键词白名单 / 正则豁免"), saveWlKwBtn);
+    wlKwHeader.append(createCardHeading("check", tr("关键词白名单 / 正则豁免", "Whitelist keywords / regexes")), saveWlKwBtn);
     const wlKwDesc = document.createElement("p");
     wlKwDesc.className = "card-desc";
-    wlKwDesc.textContent = "每行一条，正文或作者昵称/ID 命中即豁免：";
+    wlKwDesc.textContent = tr("每行一条，正文或作者昵称/ID 命中即豁免：", "One per line. A match in the reply text or the author name/handle always allows it:");
     const wlKwTextarea = document.createElement("textarea");
     wlKwTextarea.className = "compact-textarea";
-    wlKwTextarea.placeholder = "例如：\n求出处\n开源\n/^\\[科普\\]/i";
+    wlKwTextarea.placeholder = tr("例如：\n求出处\n开源\n/^\\[科普\\]/i", "For example:\nsource?\nopen source\n/^\\[FAQ\\]/i");
     wlKwTextarea.value = (settings.whitelistKeywords || []).join("\n");
     const persistWhitelistKeywords = async (toast = false) => {
       const lines = wlKwTextarea.value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
       await saveSettings({ whitelistKeywords: lines });
       if (toast) {
-        showShieldToast(`已保存 ${lines.length} 条关键词白名单规则`);
+        showShieldToast(tr(`已保存 ${lines.length} 条关键词白名单规则`, `Saved ${lines.length} whitelist keyword rules`));
       }
     };
     wlKwTextarea.addEventListener("blur", () => void persistWhitelistKeywords(false));
@@ -6847,21 +6956,21 @@ ${tweet.text || "(Image-only tweet)"}
     saveKwBtn.type = "button";
     saveKwBtn.className = "btn btn-outline-blue btn-sm";
     const kwSaveTxt = document.createElement("span");
-    kwSaveTxt.textContent = "保存";
+    kwSaveTxt.textContent = tr("保存", "Save");
     saveKwBtn.append(createIconElement("check", 12), kwSaveTxt);
-    kwHeader.append(createCardHeading("ban", "自定义屏蔽词 / 正则表达式"), saveKwBtn);
+    kwHeader.append(createCardHeading("ban", tr("自定义屏蔽词 / 正则表达式", "Custom block words / regexes")), saveKwBtn);
     const kwDesc = document.createElement("p");
     kwDesc.className = "card-desc";
-    kwDesc.textContent = "每行一条，支持不区分大小写关键词或 /正则/i：";
+    kwDesc.textContent = tr("每行一条，支持不区分大小写关键词或 /正则/i：", "One per line. Case-insensitive keywords or /regex/i:");
     const kwTextarea = document.createElement("textarea");
     kwTextarea.className = "compact-textarea";
-    kwTextarea.placeholder = "例如：\n电报群\n免费领币\n/加微\\s*[a-zA-Z0-9_-]{5,}/i";
+    kwTextarea.placeholder = tr("例如：\n电报群\n免费领币\n/加微\\s*[a-zA-Z0-9_-]{5,}/i", "For example:\ntelegram group\nfree airdrop\n/dm\\s+me\\s+for\\s+\\w+/i");
     kwTextarea.value = (settings.customKeywords || []).join("\n");
     const persistKeywords = async (toast = false) => {
       const lines = kwTextarea.value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
       await saveSettings({ customKeywords: lines });
       if (toast) {
-        showShieldToast(`已保存 ${lines.length} 条自定义屏蔽规则`);
+        showShieldToast(tr(`已保存 ${lines.length} 条自定义屏蔽规则`, `Saved ${lines.length} custom block rules`));
       }
     };
     kwTextarea.addEventListener("blur", () => void persistKeywords(false));
@@ -6885,7 +6994,7 @@ ${tweet.text || "(Image-only tweet)"}
     exportBtn.type = "button";
     exportBtn.className = "btn btn-outline-blue btn-sm";
     const exTxt = document.createElement("span");
-    exTxt.textContent = "导出 JSON 备份";
+    exTxt.textContent = tr("导出 JSON 备份", "Export JSON backup");
     exportBtn.append(createIconElement("download", 13), exTxt);
     exportBtn.addEventListener("click", () => {
       const jsonStr = exportBackupJson();
@@ -6897,13 +7006,13 @@ ${tweet.text || "(Image-only tweet)"}
       a.download = `x-comment-shield-backup-${dateStr}.json`;
       a.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-      showShieldToast("黑白名单备份已导出下载");
+      showShieldToast(tr("黑白名单备份已导出下载", "Backup of your lists downloaded"));
     });
     const importBtn = document.createElement("button");
     importBtn.type = "button";
     importBtn.className = "btn btn-sm";
     const imTxt = document.createElement("span");
-    imTxt.textContent = "导入 JSON 备份";
+    imTxt.textContent = tr("导入 JSON 备份", "Import JSON backup");
     importBtn.append(createIconElement("upload", 13), imTxt);
     const fileInput = document.createElement("input");
     fileInput.type = "file";
@@ -6921,13 +7030,13 @@ ${tweet.text || "(Image-only tweet)"}
         const res = await importBackupJson(text);
         bkStatus.style.display = "flex";
         bkStatus.className = "status-banner status-ok";
-        bkStatus.textContent = `导入成功：新增黑名单 ${res.blacklistAdded} 条，白名单 ${res.whitelistAdded} 条`;
+        bkStatus.textContent = tr(`导入成功：新增黑名单 ${res.blacklistAdded} 条，白名单 ${res.whitelistAdded} 条`, `Imported: ${res.blacklistAdded} blacklist and ${res.whitelistAdded} whitelist entries added`);
         (_b = panelCallbacks.onListsMutated) == null ? void 0 : _b.call(panelCallbacks);
         renderCurrentTabFn == null ? void 0 : renderCurrentTabFn();
       } catch (err) {
         bkStatus.style.display = "flex";
         bkStatus.className = "status-banner status-err";
-        bkStatus.textContent = `导入失败：${err instanceof Error ? err.message : "JSON 格式无效"}`;
+        bkStatus.textContent = tr(`导入失败：${err instanceof Error ? err.message : "JSON 格式无效"}`, `Import failed: ${err instanceof Error ? err.message : "invalid JSON"}`);
       } finally {
         fileInput.value = "";
       }
@@ -6935,7 +7044,7 @@ ${tweet.text || "(Image-only tweet)"}
     bkRow.append(exportBtn, importBtn, fileInput);
     const bkTitle = document.createElement("div");
     bkTitle.className = "card-title";
-    bkTitle.appendChild(createCardHeading("download", "本地备份导出与恢复"));
+    bkTitle.appendChild(createCardHeading("download", tr("本地备份导出与恢复", "Local backup & restore")));
     bkTopRow.append(bkTitle, bkRow);
     backupCard.append(bkTopRow, bkStatus);
     const splitGrid = document.createElement("div");
@@ -6946,18 +7055,18 @@ ${tweet.text || "(Image-only tweet)"}
     blHeader.className = "card-title";
     const blCountTag = document.createElement("span");
     blCountTag.className = "tag";
-    blCountTag.textContent = `${blacklist.length} 条`;
-    blHeader.append(createCardHeading("ban", "本地永久黑名单"), blCountTag);
+    blCountTag.textContent = tr(`${blacklist.length} 条`, `${blacklist.length}`);
+    blHeader.append(createCardHeading("ban", tr("本地永久黑名单", "Local permanent blacklist")), blCountTag);
     const addBlRow = document.createElement("div");
     addBlRow.className = "input-group";
     const addBlInput = document.createElement("input");
     addBlInput.type = "text";
-    addBlInput.placeholder = "手动添加 @用户名 或 UserID";
+    addBlInput.placeholder = tr("手动添加 @用户名 或 UserID", "Add @handle or user ID");
     const addBlBtn = document.createElement("button");
     addBlBtn.type = "button";
     addBlBtn.className = "btn btn-primary btn-sm";
     const addBlTxt = document.createElement("span");
-    addBlTxt.textContent = "拉黑";
+    addBlTxt.textContent = tr("拉黑", "Block");
     addBlBtn.append(createIconElement("plus", 13), addBlTxt);
     addBlBtn.addEventListener("click", async () => {
       var _a;
@@ -6981,7 +7090,7 @@ ${tweet.text || "(Image-only tweet)"}
     addBlRow.append(addBlInput, addBlBtn);
     const searchInput = document.createElement("input");
     searchInput.type = "text";
-    searchInput.placeholder = "搜索黑名单 (@用户名、昵称、UserID 或原因)...";
+    searchInput.placeholder = tr("搜索黑名单 (@用户名、昵称、UserID 或原因)...", "Search blacklist (@handle, name, user ID or reason)...");
     searchInput.value = blacklistSearchQuery;
     const blListBox = document.createElement("div");
     blListBox.className = "list-box";
@@ -6995,14 +7104,14 @@ ${tweet.text || "(Image-only tweet)"}
       if (filtered.length === 0) {
         const empty = document.createElement("p");
         empty.className = "card-desc";
-        empty.textContent = q ? "没有匹配的黑名单记录" : "暂无本地黑名单记录";
+        empty.textContent = q ? tr("没有匹配的黑名单记录", "No matching blacklist entries") : tr("暂无本地黑名单记录", "No local blacklist entries yet");
         blListBox.appendChild(empty);
         return;
       }
       const sourceLabelMap = {
-        auto: "自动拉黑",
-        manual: "手动拉黑",
-        cloud: "云端同步"
+        auto: tr("自动拉黑", "Auto"),
+        manual: tr("手动拉黑", "Manual"),
+        cloud: tr("云端同步", "Cloud")
       };
       for (const entry of filtered) {
         const itemEl = document.createElement("div");
@@ -7020,12 +7129,12 @@ ${tweet.text || "(Image-only tweet)"}
         primary.append(nameSpan, srcTag);
         const secondary = document.createElement("div");
         secondary.className = "list-secondary";
-        secondary.textContent = `ID: ${entry.userId} · 原因: ${entry.reason || "违规拦截"}`;
+        secondary.textContent = `ID: ${entry.userId} · ${tr("原因", "Reason")}: ${trReason(entry.reason || "违规拦截")}`;
         meta.append(primary, secondary);
         const rmBtn = document.createElement("button");
         rmBtn.type = "button";
         rmBtn.className = "btn btn-danger";
-        rmBtn.textContent = "移除";
+        rmBtn.textContent = tr("移除", "Remove");
         rmBtn.addEventListener("click", async () => {
           var _a;
           await removeBlacklist(entry.userId);
@@ -7048,18 +7157,18 @@ ${tweet.text || "(Image-only tweet)"}
     wlHeader.className = "card-title";
     const wlCountTag = document.createElement("span");
     wlCountTag.className = "tag";
-    wlCountTag.textContent = `${whitelist.length} 条`;
-    wlHeader.append(createCardHeading("check", "信任白名单"), wlCountTag);
+    wlCountTag.textContent = tr(`${whitelist.length} 条`, `${whitelist.length}`);
+    wlHeader.append(createCardHeading("check", tr("信任白名单", "Trusted whitelist")), wlCountTag);
     const addWlRow = document.createElement("div");
     addWlRow.className = "input-group";
     const addWlInput = document.createElement("input");
     addWlInput.type = "text";
-    addWlInput.placeholder = "手动添加 @用户名 或 UserID";
+    addWlInput.placeholder = tr("手动添加 @用户名 或 UserID", "Add @handle or user ID");
     const addWlBtn = document.createElement("button");
     addWlBtn.type = "button";
     addWlBtn.className = "btn btn-outline-blue btn-sm";
     const addWlTxt = document.createElement("span");
-    addWlTxt.textContent = "加白名单";
+    addWlTxt.textContent = tr("加白名单", "Whitelist");
     addWlBtn.append(createIconElement("plus", 13), addWlTxt);
     addWlBtn.addEventListener("click", async () => {
       var _a;
@@ -7078,7 +7187,7 @@ ${tweet.text || "(Image-only tweet)"}
     if (whitelist.length === 0) {
       const empty = document.createElement("p");
       empty.className = "card-desc";
-      empty.textContent = "暂无手动白名单记录（可在被遮罩推文右上角点击「误判放行」一键添加）";
+      empty.textContent = tr("暂无手动白名单记录（可在被遮罩推文右上角点击「误判放行」一键添加）", 'No whitelist entries yet (click "Not abuse · allow" on a masked reply to add one)');
       wlListBox.appendChild(empty);
     } else {
       for (const id of whitelist) {
@@ -7089,7 +7198,7 @@ ${tweet.text || "(Image-only tweet)"}
         const rmBtn = document.createElement("button");
         rmBtn.type = "button";
         rmBtn.className = "btn btn-danger";
-        rmBtn.textContent = "移除";
+        rmBtn.textContent = tr("移除", "Remove");
         rmBtn.addEventListener("click", async () => {
           var _a;
           await removeWhitelist(id);
@@ -7110,20 +7219,20 @@ ${tweet.text || "(Image-only tweet)"}
     gistCard.className = "card";
     const gHeader = document.createElement("div");
     gHeader.className = "card-title";
-    gHeader.appendChild(createCardHeading("cloud", "GitHub Gist 多设备双向同步"));
+    gHeader.appendChild(createCardHeading("cloud", tr("GitHub Gist 多设备双向同步", "Sync across devices with GitHub Gist")));
     const gDesc = document.createElement("p");
     gDesc.className = "card-desc";
-    gDesc.textContent = "通过私有 GitHub Gist 在多台电脑/浏览器间无损合并您的黑白名单：";
+    gDesc.textContent = tr("通过私有 GitHub Gist 在多台电脑/浏览器间无损合并您的黑白名单：", "Merge your blacklist and whitelist across computers/browsers through a secret GitHub Gist:");
     const gistFieldsGrid = document.createElement("div");
     gistFieldsGrid.className = "dual-editor-grid";
     const tokenWrap = document.createElement("div");
     const tokenLabel = document.createElement("label");
     tokenLabel.className = "field-label";
-    tokenLabel.textContent = "GitHub Personal Access Token (gist 权限)";
+    tokenLabel.textContent = tr("GitHub Personal Access Token (gist 权限)", "GitHub Personal Access Token (gist scope)");
     let draftToken = settings.gistToken;
     const tokenField = createPasswordWithEye(
       settings.gistToken,
-      "ghp_... 或 github_pat_...",
+      tr("ghp_... 或 github_pat_...", "ghp_... or github_pat_..."),
       async (val) => {
         draftToken = val;
         await saveSettings({ gistToken: val });
@@ -7133,10 +7242,10 @@ ${tweet.text || "(Image-only tweet)"}
     const gistIdWrap = document.createElement("div");
     const gistIdLabel = document.createElement("label");
     gistIdLabel.className = "field-label";
-    gistIdLabel.textContent = "Gist ID (可选，首次同步自动回填)";
+    gistIdLabel.textContent = tr("Gist ID (可选，首次同步自动回填)", "Gist ID (optional, filled in after the first sync)");
     const gistIdInput = document.createElement("input");
     gistIdInput.type = "text";
-    gistIdInput.placeholder = "留空则自动创建私有 Gist";
+    gistIdInput.placeholder = tr("留空则自动创建私有 Gist", "Leave empty to create a secret Gist automatically");
     gistIdInput.value = settings.gistId || "";
     gistIdInput.addEventListener("change", async () => {
       await saveSettings({ gistId: gistIdInput.value.trim() });
@@ -7153,7 +7262,7 @@ ${tweet.text || "(Image-only tweet)"}
     const setGistBtnState = (busy) => {
       syncGistBtn.replaceChildren();
       const txt = document.createElement("span");
-      txt.textContent = busy ? "正在双向同步..." : "立即双向同步";
+      txt.textContent = busy ? tr("正在双向同步...", "Syncing...") : tr("立即双向同步", "Sync now");
       syncGistBtn.append(createIconElement("refresh", 13), txt);
     };
     setGistBtnState(false);
@@ -7163,7 +7272,7 @@ ${tweet.text || "(Image-only tweet)"}
     getTokenLink.target = "_blank";
     getTokenLink.rel = "noopener noreferrer";
     const tkTxt = document.createElement("span");
-    tkTxt.textContent = "创建 GitHub Gist Token";
+    tkTxt.textContent = tr("创建 GitHub Gist Token", "Create a GitHub Gist token");
     getTokenLink.append(createIconElement("external", 13), tkTxt);
     const gistStatus = document.createElement("div");
     gistStatus.style.display = "none";
@@ -7177,14 +7286,14 @@ ${tweet.text || "(Image-only tweet)"}
       if (!mergedSettings.gistToken) {
         gistStatus.style.display = "flex";
         gistStatus.className = "status-banner status-err";
-        gistStatus.textContent = "请先填写具有 gist 权限的 GitHub Token";
+        gistStatus.textContent = tr("请先填写具有 gist 权限的 GitHub Token", "Enter a GitHub token with gist scope first");
         return;
       }
       syncGistBtn.disabled = true;
       setGistBtnState(true);
       gistStatus.style.display = "flex";
       gistStatus.className = "status-banner status-info";
-      gistStatus.textContent = "正在与 GitHub Gist 合并黑白名单...";
+      gistStatus.textContent = tr("正在与 GitHub Gist 合并黑白名单...", "Merging your lists with GitHub Gist...");
       try {
         const res = await syncWithGist(mergedSettings);
         if (res.gistId && res.gistId !== mergedSettings.gistId) {
@@ -7192,11 +7301,11 @@ ${tweet.text || "(Image-only tweet)"}
           await saveSettings({ gistId: res.gistId });
         }
         gistStatus.className = "status-banner status-ok";
-        gistStatus.textContent = `双向同步完成 · Gist ID: ${res.gistId} · 当前合并记录数: ${res.mergedCount}`;
+        gistStatus.textContent = tr(`双向同步完成 · Gist ID: ${res.gistId} · 当前合并记录数: ${res.mergedCount}`, `Sync complete · Gist ID: ${res.gistId} · merged entries: ${res.mergedCount}`);
         (_a = panelCallbacks.onListsMutated) == null ? void 0 : _a.call(panelCallbacks);
       } catch (err) {
         gistStatus.className = "status-banner status-err";
-        gistStatus.textContent = `Gist 同步失败：${err instanceof Error ? err.message : String(err)}`;
+        gistStatus.textContent = tr(`Gist 同步失败：${err instanceof Error ? err.message : String(err)}`, `Gist sync failed: ${err instanceof Error ? err.message : String(err)}`);
       } finally {
         syncGistBtn.disabled = false;
         setGistBtnState(false);
@@ -7214,7 +7323,7 @@ ${tweet.text || "(Image-only tweet)"}
     presetRow.style.flexWrap = "wrap";
     const subNameInput = document.createElement("input");
     subNameInput.type = "text";
-    subNameInput.placeholder = "订阅源备注名称 (例如：社区水军共享黑名单)";
+    subNameInput.placeholder = tr("订阅源备注名称 (例如：社区水军共享黑名单)", "Subscription name (e.g. community troll blacklist)");
     const subUrlRow = document.createElement("div");
     subUrlRow.className = "input-group";
     const subUrlInput = document.createElement("input");
@@ -7224,7 +7333,7 @@ ${tweet.text || "(Image-only tweet)"}
       const presetBtn = document.createElement("button");
       presetBtn.type = "button";
       presetBtn.className = "btn btn-outline-blue btn-sm";
-      presetBtn.textContent = "填入预设示例模板";
+      presetBtn.textContent = tr("填入预设示例模板", "Fill in preset");
       presetBtn.title = tpl.name;
       presetBtn.addEventListener("click", () => {
         subNameInput.value = tpl.name;
@@ -7232,30 +7341,30 @@ ${tweet.text || "(Image-only tweet)"}
       });
       presetRow.appendChild(presetBtn);
     }
-    subHeader.append(createCardHeading("list", "云端共享黑名单订阅 (URL)"), presetRow);
+    subHeader.append(createCardHeading("list", tr("云端共享黑名单订阅 (URL)", "Shared blacklist subscriptions (URL)")), presetRow);
     const subDesc = document.createElement("p");
     subDesc.className = "card-desc";
-    subDesc.textContent = "支持订阅社区维护的 .txt / .csv (每行一个 UserID 或 @handle) 与 .json Raw 链接：";
+    subDesc.textContent = tr("支持订阅社区维护的 .txt / .csv (每行一个 UserID 或 @handle) 与 .json Raw 链接：", "Subscribe to raw .txt / .csv (one user ID or @handle per line) or .json links from maintainers you trust:");
     const addSubBtn = document.createElement("button");
     addSubBtn.type = "button";
     addSubBtn.className = "btn btn-outline-blue btn-sm";
     const addSubTxt = document.createElement("span");
-    addSubTxt.textContent = "添加订阅";
+    addSubTxt.textContent = tr("添加订阅", "Add subscription");
     addSubBtn.append(createIconElement("plus", 13), addSubTxt);
     addSubBtn.addEventListener("click", async () => {
       const url = subUrlInput.value.trim();
       if (!/^https?:\/\//i.test(url)) {
-        showShieldToast("请输入以 http:// 或 https:// 开头的有效订阅链接");
+        showShieldToast(tr("请输入以 http:// 或 https:// 开头的有效订阅链接", "Enter a valid link starting with http:// or https://"));
         return;
       }
       const curr = getSettings().subscriptions || [];
       if (curr.some((s) => s.url === url)) {
-        showShieldToast("该订阅 URL 已在列表中");
+        showShieldToast(tr("该订阅 URL 已在列表中", "That subscription URL is already in the list"));
         return;
       }
       const newSub = {
         url,
-        name: subNameInput.value.trim() || url.split("/").pop() || "共享黑名单订阅",
+        name: subNameInput.value.trim() || url.split("/").pop() || tr("共享黑名单订阅", "Shared blacklist subscription"),
         enabled: true
       };
       await saveSettings({ subscriptions: [...curr, newSub] });
@@ -7273,7 +7382,7 @@ ${tweet.text || "(Image-only tweet)"}
     if (subs.length === 0) {
       const empty = document.createElement("p");
       empty.className = "card-desc";
-      empty.textContent = "暂未添加云端订阅源，可点击右上角「填入预设示例模板」或粘贴 GitHub Raw 黑名单链接";
+      empty.textContent = tr("暂未添加云端订阅源，可点击右上角「填入预设示例模板」或粘贴 GitHub Raw 黑名单链接", "No subscriptions yet. Paste a raw blacklist link from a maintainer you trust.");
       subListBox.appendChild(empty);
     } else {
       subs.forEach((sub, idx) => {
@@ -7287,11 +7396,11 @@ ${tweet.text || "(Image-only tweet)"}
         nm.textContent = sub.name;
         const cntTag = document.createElement("span");
         cntTag.className = "tag";
-        cntTag.textContent = `已同步 ${sub.count ?? 0} 个 ID`;
+        cntTag.textContent = tr(`已同步 ${sub.count ?? 0} 个 ID`, `${sub.count ?? 0} IDs synced`);
         primary.append(nm, cntTag);
         const sec = document.createElement("div");
         sec.className = "list-secondary";
-        const syncTime = sub.lastSyncedAt ? `上次更新: ${new Date(sub.lastSyncedAt).toLocaleString("zh-CN")}` : "尚未拉取";
+        const syncTime = sub.lastSyncedAt ? tr(`上次更新: ${new Date(sub.lastSyncedAt).toLocaleString("zh-CN")}`, `Last updated: ${new Date(sub.lastSyncedAt).toLocaleString("en-US")}`) : tr("尚未拉取", "Not fetched yet");
         sec.textContent = `${sub.url} · ${syncTime}`;
         meta.append(primary, sec);
         const rightBox = document.createElement("div");
@@ -7309,7 +7418,7 @@ ${tweet.text || "(Image-only tweet)"}
         const delBtn = document.createElement("button");
         delBtn.type = "button";
         delBtn.className = "btn btn-danger";
-        delBtn.textContent = "移除";
+        delBtn.textContent = tr("移除", "Remove");
         delBtn.addEventListener("click", async () => {
           const list = getSettings().subscriptions.filter((_, i) => i !== idx);
           await saveSettings({ subscriptions: list });
@@ -7327,7 +7436,7 @@ ${tweet.text || "(Image-only tweet)"}
     const setSyncAllState = (busy) => {
       syncAllBtn.replaceChildren();
       const txt = document.createElement("span");
-      txt.textContent = busy ? "正在拉取订阅源..." : "更新全部订阅源";
+      txt.textContent = busy ? tr("正在拉取订阅源...", "Fetching...") : tr("更新全部订阅源", "Update all subscriptions");
       syncAllBtn.append(createIconElement("refresh", 13), txt);
     };
     setSyncAllState(false);
@@ -7339,24 +7448,24 @@ ${tweet.text || "(Image-only tweet)"}
       if (!current.subscriptions.some((s) => s.enabled)) {
         subStatus.style.display = "flex";
         subStatus.className = "status-banner status-err";
-        subStatus.textContent = "请先添加并启用至少一个订阅源 URL";
+        subStatus.textContent = tr("请先添加并启用至少一个订阅源 URL", "Add and enable at least one subscription URL first");
         return;
       }
       syncAllBtn.disabled = true;
       setSyncAllState(true);
       subStatus.style.display = "flex";
       subStatus.className = "status-banner status-info";
-      subStatus.textContent = "正在同步云端黑名单 ID...";
+      subStatus.textContent = tr("正在同步云端黑名单 ID...", "Syncing cloud blacklist IDs...");
       try {
         const res = await syncAllSubscriptions(current);
         await saveSettings({ subscriptions: res.updatedSources });
         subStatus.className = "status-banner status-ok";
-        subStatus.textContent = `更新完成 · 共加载 ${res.totalIds} 个云端黑名单账号 ID`;
+        subStatus.textContent = tr(`更新完成 · 共加载 ${res.totalIds} 个云端黑名单账号 ID`, `Updated · ${res.totalIds} cloud blacklist IDs loaded`);
         (_a = panelCallbacks.onListsMutated) == null ? void 0 : _a.call(panelCallbacks);
         renderCurrentTabFn == null ? void 0 : renderCurrentTabFn();
       } catch (err) {
         subStatus.className = "status-banner status-err";
-        subStatus.textContent = `订阅拉取失败：${err instanceof Error ? err.message : String(err)}`;
+        subStatus.textContent = tr(`订阅拉取失败：${err instanceof Error ? err.message : String(err)}`, `Subscription fetch failed: ${err instanceof Error ? err.message : String(err)}`);
       } finally {
         syncAllBtn.disabled = false;
         setSyncAllState(false);
@@ -7372,27 +7481,27 @@ ${tweet.text || "(Image-only tweet)"}
     const thinkingOptions = [
       {
         key: "low",
-        label: "快速 · 默认",
-        badge: "快速 (默认)",
-        desc: "最适合日常快速查证：延迟最低、极少超时，同时支持 Google 搜索与多模态识图。"
+        label: tr("快速 · 默认", "Fast · default"),
+        badge: tr("快速 (默认)", "Fast (default)"),
+        desc: tr("最适合日常快速查证：延迟最低、极少超时，同时支持 Google 搜索与多模态识图。", "Best for everyday checks: lowest latency, rarely times out, still uses Google Search and image analysis.")
       },
       {
         key: "medium",
-        label: "均衡",
-        badge: "均衡",
-        desc: "适度增加推理深度，适合多条线索或中长文本推文查证，耗时略高于快速模式。"
+        label: tr("均衡", "Balanced"),
+        badge: tr("均衡", "Balanced"),
+        desc: tr("适度增加推理深度，适合多条线索或中长文本推文查证，耗时略高于快速模式。", "More reasoning for posts with several claims or longer text; a bit slower than Fast.")
       },
       {
         key: "high",
-        label: "深度",
-        badge: "深度",
-        desc: "完整推理链深度核查，适合复杂争议事件；单次耗时可能达 25~60 秒，建议搭配较长核查时间上限。"
+        label: tr("深度", "Deep"),
+        badge: tr("深度", "Deep"),
+        desc: tr("完整推理链深度核查，适合复杂争议事件；单次耗时可能达 25~60 秒，建议搭配较长核查时间上限。", "Full reasoning for complex, disputed events; can take 25–60 s, so pair it with a longer time limit.")
       },
       {
         key: "xhigh",
-        label: "极深",
-        badge: "极深",
-        desc: "极限多步推理深度，耗时与 Token 消耗最高，建议仅在疑难复杂谣言溯源时临时开启。"
+        label: tr("极深", "Maximum"),
+        badge: tr("极深", "Maximum"),
+        desc: tr("极限多步推理深度，耗时与 Token 消耗最高，建议仅在疑难复杂谣言溯源时临时开启。", "Maximum multi-step reasoning with the highest time and token cost; use it only for hard-to-trace rumors.")
       }
     ];
     const thHeader = document.createElement("div");
@@ -7401,7 +7510,7 @@ ${tweet.text || "(Image-only tweet)"}
     thTag.className = "tag";
     const currentThOpt = thinkingOptions.find((o) => o.key === settings.factCheckThinkingLevel) ?? thinkingOptions[0];
     thTag.textContent = currentThOpt.badge;
-    thHeader.append(createCardHeading("cpu", "事实核查推理强度"), thTag);
+    thHeader.append(createCardHeading("cpu", tr("事实核查推理强度", "Fact-check reasoning effort")), thTag);
     const thHint = document.createElement("p");
     thHint.className = "card-desc";
     thHint.textContent = currentThOpt.desc;
@@ -7413,7 +7522,7 @@ ${tweet.text || "(Image-only tweet)"}
         thTag.textContent = matched.badge;
         thHint.textContent = matched.desc;
         await saveSettings({ factCheckThinkingLevel: nextLevel });
-        showShieldToast(`推理强度已切换为：${matched.badge}`);
+        showShieldToast(tr(`推理强度已切换为：${matched.badge}`, `Reasoning effort set to: ${matched.badge}`));
       },
       "thinking"
     );
@@ -7424,29 +7533,29 @@ ${tweet.text || "(Image-only tweet)"}
     toHeader.className = "card-title";
     const toTag = document.createElement("span");
     toTag.className = "tag";
-    toTag.textContent = `${settings.factCheckTimeoutSec} 秒`;
-    toHeader.append(createCardHeading("clock", "核查时间上限与容错"), toTag);
+    toTag.textContent = tr(`${settings.factCheckTimeoutSec} 秒`, `${settings.factCheckTimeoutSec} s`);
+    toHeader.append(createCardHeading("clock", tr("核查时间上限与容错", "Time limit & retries")), toTag);
     const toPresets = [
-      { key: 30, label: "30 秒" },
-      { key: 45, label: "45 秒" },
-      { key: 60, label: "60 秒" },
-      { key: 90, label: "90 秒 · 默认" },
-      { key: 120, label: "120 秒" },
-      { key: 180, label: "180 秒" }
+      { key: 30, label: tr("30 秒", "30 s") },
+      { key: 45, label: tr("45 秒", "45 s") },
+      { key: 60, label: tr("60 秒", "60 s") },
+      { key: 90, label: tr("90 秒 · 默认", "90 s · default") },
+      { key: 120, label: tr("120 秒", "120 s") },
+      { key: 180, label: tr("180 秒", "180 s") }
     ];
     const toCapsule = createGlidingCapsule(
       toPresets,
       settings.factCheckTimeoutSec,
       async (sec) => {
-        toTag.textContent = `${sec} 秒`;
+        toTag.textContent = tr(`${sec} 秒`, `${sec} s`);
         await saveSettings({ factCheckTimeoutSec: sec });
-        showShieldToast(`核查时间上限已设为 ${sec} 秒`);
+        showShieldToast(tr(`核查时间上限已设为 ${sec} 秒`, `Fact-check time limit set to ${sec} s`));
       },
       "timeout"
     );
     const toDesc = document.createElement("p");
     toDesc.className = "card-desc";
-    toDesc.textContent = "单次核查最长等待时间（可点击或横向拖动胶囊切换）；平时返回很快时不会多等。";
+    toDesc.textContent = tr("单次核查最长等待时间（可点击或横向拖动胶囊切换）；平时返回很快时不会多等。", "Longest wait for one fact check (click or drag to change). Fast answers never wait longer.");
     const divider = document.createElement("div");
     divider.className = "divider";
     const retryRow = document.createElement("div");
@@ -7454,15 +7563,15 @@ ${tweet.text || "(Image-only tweet)"}
     const retryLbl = document.createElement("div");
     retryLbl.className = "row-label";
     const rSt = document.createElement("strong");
-    rSt.textContent = "瞬时网络波动自动重试 (默认开启)";
+    rSt.textContent = tr("瞬时网络波动自动重试 (默认开启)", "Retry once on brief network errors (on by default)");
     const rSp = document.createElement("span");
-    rSp.textContent = "25 秒内若遇短暂断流或服务繁忙 (502/503/504)，自动间隔 0.6 秒重连 1 次";
+    rSp.textContent = tr("25 秒内若遇短暂断流或服务繁忙 (502/503/504)，自动间隔 0.6 秒重连 1 次", "If a brief disconnect or busy error (502/503/504) happens within 25 s, retry once after 0.6 s");
     retryLbl.append(rSt, rSp);
     retryRow.append(
       retryLbl,
       createSwitch(settings.factCheckAutoRetry, async (v) => {
         await saveSettings({ factCheckAutoRetry: v });
-        showShieldToast(v ? "已开启核查自动重试" : "已关闭核查自动重试");
+        showShieldToast(v ? tr("已开启核查自动重试", "Auto-retry on") : tr("已关闭核查自动重试", "Auto-retry off"));
       })
     );
     timeoutCard.append(toHeader, toCapsule.element, toDesc, divider, retryRow);
@@ -7473,9 +7582,9 @@ ${tweet.text || "(Image-only tweet)"}
     const imgMasterLbl = document.createElement("div");
     imgMasterLbl.className = "row-label";
     const imSt = document.createElement("strong");
-    imSt.textContent = "启用推文配图多模态核查 (默认开启)";
+    imSt.textContent = tr("启用推文配图多模态核查 (默认开启)", "Include images in fact checks (on by default)");
     const imSp = document.createElement("span");
-    imSp.textContent = "自动抓取配图送入模型识破旧图新编与 PS 伪造；关闭后仅核查文字，速度极快";
+    imSp.textContent = tr("自动抓取配图送入模型识破旧图新编与 PS 伪造；关闭后仅核查文字，速度极快", "Sends post images to the model to catch recycled or edited photos; turn off for fast text-only checks");
     imgMasterLbl.append(imSt, imSp);
     const imgSubControls = document.createElement("div");
     imgSubControls.style.display = "flex";
@@ -7491,27 +7600,27 @@ ${tweet.text || "(Image-only tweet)"}
       createSwitch(settings.factCheckIncludeImages, async (v) => {
         imgSubControls.classList.toggle("controls-disabled", !v);
         await saveSettings({ factCheckIncludeImages: v });
-        showShieldToast(v ? "已开启推文配图多模态核查" : "已切换为仅核查推文文字");
+        showShieldToast(v ? tr("已开启推文配图多模态核查", "Image checks on") : tr("已切换为仅核查推文文字", "Checking text only"));
       })
     );
     const imgQualityOptions = [
       {
         key: "low",
-        label: "省流极速 (小图)",
-        badge: "省流小图",
-        desc: "拉取 X 小图 (680px) 并以低视觉分辨率识图：传图最快、极难超时，适合看大场景。"
+        label: tr("省流极速 (小图)", "Data saver (small)"),
+        badge: tr("省流小图", "Small images"),
+        desc: tr("拉取 X 小图 (680px) 并以低视觉分辨率识图：传图最快、极难超时，适合看大场景。", "Fetches small X images (680px) at low resolution: fastest, rarely times out, good for overall scenes.")
       },
       {
         key: "medium",
-        label: "标准均衡 · 默认",
-        badge: "标准均衡",
-        desc: "拉取 X 中图 (1200px) 并以中等分辨率识图：清晰度足以识别水印/日期，速度与准确率最佳平衡。"
+        label: tr("标准均衡 · 默认", "Balanced · default"),
+        badge: tr("标准均衡", "Balanced"),
+        desc: tr("拉取 X 中图 (1200px) 并以中等分辨率识图：清晰度足以识别水印/日期，速度与准确率最佳平衡。", "Fetches medium X images (1200px) at medium resolution: sharp enough for watermarks and dates, best balance of speed and accuracy.")
       },
       {
         key: "high",
-        label: "高清大图 (细节)",
-        badge: "高清大图",
-        desc: "拉取 X 高清大图 (2048px) 并以高视觉分辨率识图：适合看清密集截图文字，但耗时略高。"
+        label: tr("高清大图 (细节)", "High detail (large)"),
+        badge: tr("高清大图", "Large images"),
+        desc: tr("拉取 X 高清大图 (2048px) 并以高视觉分辨率识图：适合看清密集截图文字，但耗时略高。", "Fetches large X images (2048px) at high resolution: good for dense screenshot text, but slower.")
       }
     ];
     const iqHeader = document.createElement("div");
@@ -7519,7 +7628,7 @@ ${tweet.text || "(Image-only tweet)"}
     const iqLabel = document.createElement("span");
     iqLabel.className = "field-label";
     iqLabel.style.marginBottom = "0";
-    iqLabel.textContent = "配图拉取与识图质量";
+    iqLabel.textContent = tr("配图拉取与识图质量", "Image quality");
     const currIq = imgQualityOptions.find((o) => o.key === settings.factCheckImageQuality) ?? imgQualityOptions[1];
     const iqTag = document.createElement("span");
     iqTag.className = "tag";
@@ -7536,7 +7645,7 @@ ${tweet.text || "(Image-only tweet)"}
         iqTag.textContent = matched.badge;
         iqHint.textContent = matched.desc;
         await saveSettings({ factCheckImageQuality: quality });
-        showShieldToast(`配图质量已设为：${matched.label}`);
+        showShieldToast(tr(`配图质量已设为：${matched.label}`, `Image quality set to: ${matched.label}`));
       },
       "image-quality"
     );
@@ -7546,25 +7655,25 @@ ${tweet.text || "(Image-only tweet)"}
     const imgToLabel = document.createElement("span");
     imgToLabel.className = "field-label";
     imgToLabel.style.marginBottom = "0";
-    imgToLabel.textContent = "单张配图拉取时间上限（超时自动跳过图片继续核查文字）";
+    imgToLabel.textContent = tr("单张配图拉取时间上限（超时自动跳过图片继续核查文字）", "Time limit per image (on timeout the image is skipped and the text is still checked)");
     const imgToTag = document.createElement("span");
     imgToTag.className = "tag";
-    imgToTag.textContent = `${settings.factCheckImageTimeoutSec} 秒`;
+    imgToTag.textContent = tr(`${settings.factCheckImageTimeoutSec} 秒`, `${settings.factCheckImageTimeoutSec} s`);
     imgToHeader.append(imgToLabel, imgToTag);
     const imgToPresets = [
-      { key: 4, label: "4 秒" },
-      { key: 8, label: "8 秒 · 默认" },
-      { key: 12, label: "12 秒" },
-      { key: 20, label: "20 秒" },
-      { key: 30, label: "30 秒" }
+      { key: 4, label: tr("4 秒", "4 s") },
+      { key: 8, label: tr("8 秒 · 默认", "8 s · default") },
+      { key: 12, label: tr("12 秒", "12 s") },
+      { key: 20, label: tr("20 秒", "20 s") },
+      { key: 30, label: tr("30 秒", "30 s") }
     ];
     const imgToCapsule = createGlidingCapsule(
       imgToPresets,
       settings.factCheckImageTimeoutSec,
       async (sec) => {
-        imgToTag.textContent = `${sec} 秒`;
+        imgToTag.textContent = tr(`${sec} 秒`, `${sec} s`);
         await saveSettings({ factCheckImageTimeoutSec: sec });
-        showShieldToast(`配图拉取上限已设为 ${sec} 秒`);
+        showShieldToast(tr(`配图拉取上限已设为 ${sec} 秒`, `Image time limit set to ${sec} s`));
       },
       "image-timeout"
     );
@@ -7577,15 +7686,15 @@ ${tweet.text || "(Image-only tweet)"}
     const resetLbl = document.createElement("div");
     resetLbl.className = "row-label";
     const rsTitle = document.createElement("strong");
-    rsTitle.textContent = "推荐默认参数方案";
+    rsTitle.textContent = tr("推荐默认参数方案", "Recommended defaults");
     const rsDesc = document.createElement("span");
-    rsDesc.textContent = "快速推理 (low) · 90 秒总上限 · 开启配图 (标准均衡 / 8 秒上限) · 开启自动重试";
+    rsDesc.textContent = tr("快速推理 (low) · 90 秒总上限 · 开启配图 (标准均衡 / 8 秒上限) · 开启自动重试", "Fast reasoning (low) · 90 s limit · images on (balanced / 8 s limit) · auto-retry on");
     resetLbl.append(rsTitle, rsDesc);
     const resetBtn = document.createElement("button");
     resetBtn.type = "button";
     resetBtn.className = "btn btn-outline-blue btn-sm";
     const rsBtnTxt = document.createElement("span");
-    rsBtnTxt.textContent = "恢复默认设置";
+    rsBtnTxt.textContent = tr("恢复默认设置", "Restore defaults");
     resetBtn.append(createIconElement("refresh", 13), rsBtnTxt);
     resetBtn.addEventListener("click", async () => {
       await saveSettings({
@@ -7597,7 +7706,7 @@ ${tweet.text || "(Image-only tweet)"}
         factCheckAutoRetry: true
       });
       renderCurrentTabFn == null ? void 0 : renderCurrentTabFn();
-      showShieldToast("已恢复高级设置默认推荐配置");
+      showShieldToast(tr("已恢复高级设置默认推荐配置", "Advanced settings restored to the recommended defaults"));
     });
     resetRow.append(resetLbl, resetBtn);
     resetCard.appendChild(resetRow);
@@ -7615,10 +7724,10 @@ ${tweet.text || "(Image-only tweet)"}
     const grid = document.createElement("div");
     grid.className = "stats-grid";
     const metrics = [
-      { label: "本地漏斗免费拦截 (0 Token)", value: String(localBlocked), tone: "green" },
-      { label: "AI 语义精准拦截", value: String(aiBlocked), tone: "accent" },
-      { label: "AI 累计评估评论", value: String(aiEvaluated) },
-      { label: "手动事实核查次数", value: String(factChecked), tone: "accent" }
+      { label: tr("本地漏斗免费拦截 (0 Token)", "Masked locally (no AI cost)"), value: String(localBlocked), tone: "green" },
+      { label: tr("AI 语义精准拦截", "Masked by AI"), value: String(aiBlocked), tone: "accent" },
+      { label: tr("AI 累计评估评论", "Replies checked by AI"), value: String(aiEvaluated) },
+      { label: tr("手动事实核查次数", "Fact checks run"), value: String(factChecked), tone: "accent" }
     ];
     for (const m of metrics) {
       const sc = document.createElement("div");
@@ -7642,14 +7751,14 @@ ${tweet.text || "(Image-only tweet)"}
     svHeader.className = "row-between";
     const svTitle = document.createElement("div");
     svTitle.className = "card-title";
-    svTitle.appendChild(createCardHeading("chart", "多级漏斗与批量合并节流效率"));
+    svTitle.appendChild(createCardHeading("chart", tr("多级漏斗与批量合并节流效率", "Filter funnel & batching efficiency")));
     const svPct = document.createElement("span");
     svPct.style.fontFamily = "var(--dg-mono)";
     svPct.style.fontVariantNumeric = "tabular-nums";
     svPct.style.fontSize = "15px";
     svPct.style.fontWeight = "700";
     svPct.style.color = "#10b981";
-    svPct.textContent = `已节省约 ${savedPct}% 请求`;
+    svPct.textContent = tr(`已节省约 ${savedPct}% 请求`, `~${savedPct}% of requests saved`);
     svHeader.append(svTitle, svPct);
     const track = document.createElement("div");
     track.className = "progress-track";
@@ -7659,7 +7768,7 @@ ${tweet.text || "(Image-only tweet)"}
     track.appendChild(fill);
     const svDesc = document.createElement("p");
     svDesc.className = "card-desc";
-    svDesc.textContent = "通过「黑白名单 O(1) 缓存 → 本地词库与无害短评秒放 → 视口 IntersectionObserver 懒加载 → Gemini Decision 1 批量 0 输出 Token 评估」五层架构，屏幕外未浏览评论消耗为 0。";
+    svDesc.textContent = tr("通过「黑白名单 O(1) 缓存 → 本地词库与无害短评秒放 → 视口 IntersectionObserver 懒加载 → Gemini Decision 1 批量 0 输出 Token 评估」五层架构，屏幕外未浏览评论消耗为 0。", "Five layers (list cache → local rules and harmless-reply bypass → viewport lazy loading → batched Gemini Decision 1 with no output tokens) mean replies you never scroll to cost nothing.");
     savingCard.append(svHeader, track, svDesc);
     container.append(grid, savingCard);
   }
@@ -7682,7 +7791,7 @@ ${tweet.text || "(Image-only tweet)"}
     fab.className = "floating-fab";
     fab.setAttribute("data-minimized", "false");
     fab.setAttribute("data-theme", detectXTheme());
-    fab.title = "打开 X Comment Shield 净化设置 (可拖动位置)";
+    fab.title = tr("打开 X Comment Shield 净化设置 (可拖动位置)", "Open X Comment Shield settings (drag to move)");
     fabRef = fab;
     const fabDot = document.createElement("span");
     fabDot.className = "status-dot";
@@ -7691,14 +7800,14 @@ ${tweet.text || "(Image-only tweet)"}
     fabIcon.classList.add("fab-shield-icon");
     const fabText = document.createElement("span");
     fabText.className = "fab-text";
-    fabText.textContent = "净化";
+    fabText.textContent = tr("净化", "Shield");
     const fabCount = document.createElement("span");
     fabCount.className = "fab-count";
     floatingCountRef = fabCount;
     const fabMinBtn = document.createElement("button");
     fabMinBtn.type = "button";
     fabMinBtn.className = "fab-min-btn";
-    fabMinBtn.title = "最小化/展开悬浮徽标";
+    fabMinBtn.title = tr("最小化/展开悬浮徽标", "Minimize / expand the floating badge");
     const setMinBtnIcon = (min) => {
       fabMinBtn.replaceChildren(createIconElement(min ? "plus" : "minus", 11));
     };
@@ -7792,7 +7901,7 @@ ${tweet.text || "(Image-only tweet)"}
     brandName.textContent = "X Comment Shield";
     const brandSub = document.createElement("div");
     brandSub.className = "brand-eyebrow";
-    brandSub.textContent = "OPTICAL FILTER & FACT ENGINE · 智能评论净化与联网核查";
+    brandSub.textContent = tr("OPTICAL FILTER & FACT ENGINE · 智能评论净化与联网核查", "OPTICAL FILTER & FACT ENGINE · Comment filtering & fact checks");
     brandTextWrap.append(brandName, brandSub);
     brand.append(emblem, brandTextWrap);
     const headerRight = document.createElement("div");
@@ -7809,8 +7918,8 @@ ${tweet.text || "(Image-only tweet)"}
     closeBtn.type = "button";
     closeBtn.className = "close-btn";
     closeBtn.appendChild(createIconElement("close", 15));
-    closeBtn.title = "关闭设置面板";
-    closeBtn.setAttribute("aria-label", "关闭设置面板");
+    closeBtn.title = tr("关闭设置面板", "Close settings");
+    closeBtn.setAttribute("aria-label", tr("关闭设置面板", "Close settings"));
     closeBtn.addEventListener("click", () => closeSettingsPanel());
     headerRight.append(statusPill, closeBtn);
     header.append(brand, headerRight);
@@ -7818,18 +7927,18 @@ ${tweet.text || "(Image-only tweet)"}
     workspace.className = "modal-workspace";
     const navRail = document.createElement("nav");
     navRail.className = "nav-rail";
-    navRail.setAttribute("aria-label", "设置导航");
+    navRail.setAttribute("aria-label", tr("设置导航", "Settings navigation"));
     const railLabel = document.createElement("div");
     railLabel.className = "rail-section-label";
     railLabel.textContent = "MODULES";
     navRail.appendChild(railLabel);
     const tabs = [
-      { key: "api", icon: "bolt", label: "快速配置" },
-      { key: "rules", icon: "sliders", label: "过滤规则" },
-      { key: "lists", icon: "list", label: "黑白名单" },
-      { key: "cloud", icon: "cloud", label: "云端同步" },
-      { key: "advanced", icon: "cpu", label: "高级设置" },
-      { key: "stats", icon: "chart", label: "数据看板" }
+      { key: "api", icon: "bolt", label: tr("快速配置", "Quick setup") },
+      { key: "rules", icon: "sliders", label: tr("过滤规则", "Filter rules") },
+      { key: "lists", icon: "list", label: tr("黑白名单", "Lists") },
+      { key: "cloud", icon: "cloud", label: tr("云端同步", "Cloud sync") },
+      { key: "advanced", icon: "cpu", label: tr("高级设置", "Advanced") },
+      { key: "stats", icon: "chart", label: tr("数据看板", "Stats") }
     ];
     const body = document.createElement("div");
     body.className = "modal-body";
@@ -7867,9 +7976,37 @@ ${tweet.text || "(Image-only tweet)"}
     backdrop.appendChild(shell);
     shadow.append(style, fab, backdrop);
     refreshFloatingBadgeStats();
-    onSettingsChanged(() => {
-      refreshFloatingBadgeStats();
-    });
+    if (!settingsListenerBound) {
+      settingsListenerBound = true;
+      onSettingsChanged(() => {
+        refreshFloatingBadgeStats();
+      });
+    }
+  }
+  function rebuildSettingsPanel() {
+    var _a;
+    if (typeof document === "undefined") return;
+    const wasOpen = (modalBackdropRef == null ? void 0 : modalBackdropRef.getAttribute("data-open")) === "true";
+    const fabStyle = (fabRef == null ? void 0 : fabRef.style.cssText) ?? "";
+    const fabMinimized = (fabRef == null ? void 0 : fabRef.getAttribute("data-minimized")) ?? "false";
+    (_a = document.getElementById(HOST_ID)) == null ? void 0 : _a.remove();
+    shadowRootRef = null;
+    modalBackdropRef = null;
+    modalShellRef = null;
+    fabRef = null;
+    fabDotRef = null;
+    floatingCountRef = null;
+    headerStatusDotRef = null;
+    headerStatusTextRef = null;
+    renderCurrentTabFn = null;
+    initSettingsPanel(panelCallbacks);
+    if (fabRef) {
+      fabRef.style.cssText = fabStyle;
+      fabRef.setAttribute("data-minimized", fabMinimized);
+    }
+    if (wasOpen) {
+      openSettingsPanel(activeTab);
+    }
   }
   installNetworkInterceptor();
   const TWELVE_HOURS_MS = 12 * 60 * 60 * 1e3;
@@ -8009,7 +8146,7 @@ ${tweet.text || "(Image-only tweet)"}
         );
         if (newlyBlacklisted) {
           const label = tweet.author.screenName ? `@${tweet.author.screenName}` : tweet.author.userId;
-          showShieldToast(`🚫 ${label} 多次高危违规，已自动记入永久黑名单`);
+          showShieldToast(tr(`🚫 ${label} 多次高危违规，已自动记入永久黑名单`, `🚫 ${label} repeatedly flagged as high-risk and added to the permanent blacklist`));
           reevaluateVisibleArticles();
         }
       }

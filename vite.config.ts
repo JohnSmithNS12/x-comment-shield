@@ -8,7 +8,7 @@ export default defineConfig({
       userscript: {
         name: 'X Comment Shield - 智能评论净化与事实核查',
         namespace: 'https://github.com/x-comment-shield',
-        version: '1.0.0',
+        version: '1.1.0',
         description: '基于 Gemini Decision 1 与多级漏斗的 X(Twitter) 评论毛玻璃屏蔽与联网多模态事实核查工具',
         match: ['https://x.com/*', 'https://twitter.com/*'],
         'run-at': 'document-start',

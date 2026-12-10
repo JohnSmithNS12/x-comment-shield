@@ -26,6 +26,7 @@ import {
   syncArticleTweetId,
 } from './ui/glassMask';
 import { ensureFactCheckButton } from './ui/factCheckBar';
+import { tr } from './i18n';
 import {
   ensureSidebarTrigger,
   initSettingsPanel,
@@ -224,7 +225,7 @@ async function evaluateArticleWithAi(article: HTMLElement): Promise<void> {
         const label = tweet.author.screenName
           ? `@${tweet.author.screenName}`
           : tweet.author.userId;
-        showShieldToast(`🚫 ${label} 多次高危违规，已自动记入永久黑名单`);
+        showShieldToast(tr(`🚫 ${label} 多次高危违规，已自动记入永久黑名单`, `🚫 ${label} repeatedly flagged as high-risk and added to the permanent blacklist`));
         reevaluateVisibleArticles();
       }
     }
