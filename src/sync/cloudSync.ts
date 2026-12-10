@@ -11,6 +11,8 @@ import type { ShieldSettings, SubscriptionSource } from '../types';
 
 const GIST_BACKUP_FILENAME = 'x-comment-shield-backup.json';
 const GITHUB_API_BASE = 'https://api.github.com';
+const MAX_SUBSCRIPTION_CHARS = 5_000_000;
+const MAX_IDS_PER_SUBSCRIPTION = 200_000;
 
 const CSV_HEADER_TOKENS = new Set([
   'id',
@@ -232,7 +234,14 @@ export async function syncAllSubscriptions(
       throw new Error(`订阅源拉取失败 (${sub.name || cleanUrl}): HTTP ${res.status}`);
     }
 
+    if (res.text.length > MAX_SUBSCRIPTION_CHARS) {
+      throw new Error(`订阅源过大，已拒绝 (${sub.name || cleanUrl})`);
+    }
+
     const ids = parseSubscriptionContent(res.text);
+    if (ids.length > MAX_IDS_PER_SUBSCRIPTION) {
+      throw new Error(`订阅源条目过多，已拒绝 (${sub.name || cleanUrl}): ${ids.length}`);
+    }
     for (const id of ids) {
       allRemoteIds.add(id);
     }

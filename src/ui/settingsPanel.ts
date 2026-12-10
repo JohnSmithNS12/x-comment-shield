@@ -49,12 +49,10 @@ let panelCallbacks: SettingsPanelCallbacks = {};
 let renderCurrentTabFn: (() => void) | null = null;
 let escListenerBound = false;
 
-const PRESET_SUBSCRIPTION_TEMPLATES: Array<{ name: string; url: string }> = [
-  {
-    name: '社区共享水军与诈骗账号黑名单 (示例模板)',
-    url: 'https://raw.githubusercontent.com/x-comment-shield/community-blocklists/main/trolls-and-bots.txt',
-  },
-];
+// NOTE: The original preset pointed at github.com/x-comment-shield, an account that does not
+// exist. Anyone could register it and push a blocklist to every user who clicked the preset,
+// so no preset is shipped. Only subscribe to lists from maintainers you trust.
+const PRESET_SUBSCRIPTION_TEMPLATES: Array<{ name: string; url: string }> = [];
 
 function ensureSidebarStyles(): void {
   if (typeof document === 'undefined') return;
@@ -2031,9 +2029,9 @@ function renderRulesTab(container: HTMLElement): void {
   const strikeCapsule = createGlidingCapsule<number>(
     [
       { key: 1, label: '1 次' },
-      { key: 2, label: '2 次·默认' },
+      { key: 2, label: '2 次' },
       { key: 3, label: '3 次' },
-      { key: 0, label: '关闭' },
+      { key: 0, label: '关闭·默认' },
     ],
     settings.autoBlacklistStrikes,
     async (val) => {
@@ -3167,6 +3165,11 @@ function renderStatsTab(container: HTMLElement): void {
 /**
  * Mounts the Shadow DOM Settings Control Panel and floating badge into the page.
  */
+/** Test-only accessor: the panel's shadow root is closed, so host.shadowRoot is null. */
+export function getSettingsShadowRootForTests(): ShadowRoot | null {
+  return shadowRootRef;
+}
+
 export function initSettingsPanel(callbacks: SettingsPanelCallbacks = {}): void {
   panelCallbacks = callbacks;
   if (typeof document === 'undefined' || !document.body) return;
@@ -3182,7 +3185,8 @@ export function initSettingsPanel(callbacks: SettingsPanelCallbacks = {}): void 
   host.id = HOST_ID;
   document.body.appendChild(host);
 
-  const shadow = host.attachShadow({ mode: 'open' });
+  // Closed so x.com's own scripts cannot reach into the panel (API key / token inputs).
+  const shadow = host.attachShadow({ mode: 'closed' });
   shadowRootRef = shadow;
 
   const style = document.createElement('style');

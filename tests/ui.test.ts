@@ -5,6 +5,7 @@ import { getSettings, resetStorageForTests, saveSettings } from '../src/storage/
 import { applyGlassMask, clearGlassMask, detectXTheme } from '../src/ui/glassMask';
 import {
   closeSettingsPanel,
+  getSettingsShadowRootForTests,
   initSettingsPanel,
   openSettingsPanel,
 } from '../src/ui/settingsPanel';
@@ -48,7 +49,8 @@ describe('Dinggao & Vane UI Redesign', () => {
 
     const host = document.getElementById('xshield-root-host')!;
     expect(host).toBeTruthy();
-    const shadow = host.shadowRoot!;
+    expect(host.shadowRoot).toBeNull(); // closed: page scripts cannot reach the panel
+    const shadow = getSettingsShadowRootForTests()!;
     expect(shadow).toBeTruthy();
 
     const styleText = shadow.querySelector('style')?.textContent || '';
@@ -100,7 +102,7 @@ describe('Dinggao & Vane UI Redesign', () => {
   it('switches AI provider cards on Quick Config tab and persists choice', async () => {
     initSettingsPanel();
     openSettingsPanel('api');
-    const shadow = document.getElementById('xshield-root-host')!.shadowRoot!;
+    const shadow = getSettingsShadowRootForTests()!;
 
     const orCard = shadow.querySelector<HTMLButtonElement>(
       '.provider-card[data-provider="openrouter"]'
@@ -120,7 +122,7 @@ describe('Dinggao & Vane UI Redesign', () => {
   it('updates strictness and blacklist threshold via gliding segmented capsules on Rules tab', async () => {
     initSettingsPanel();
     openSettingsPanel('rules');
-    const shadow = document.getElementById('xshield-root-host')!.shadowRoot!;
+    const shadow = getSettingsShadowRootForTests()!;
 
     expect(shadow.querySelectorAll('input[type="range"]')).toHaveLength(0);
 
@@ -151,7 +153,7 @@ describe('Dinggao & Vane UI Redesign', () => {
 
     initSettingsPanel();
     openSettingsPanel('advanced');
-    const shadow = document.getElementById('xshield-root-host')!.shadowRoot!;
+    const shadow = getSettingsShadowRootForTests()!;
 
     expect(shadow.querySelectorAll('input[type="range"]')).toHaveLength(0);
     expect(shadow.querySelectorAll('.stepper')).toHaveLength(0);
@@ -228,7 +230,7 @@ describe('Dinggao & Vane UI Redesign', () => {
 
     initSettingsPanel();
     openSettingsPanel('api');
-    const shadow = document.getElementById('xshield-root-host')!.shadowRoot!;
+    const shadow = getSettingsShadowRootForTests()!;
     expect(shadow.querySelector('.modal-shell')?.getAttribute('data-theme')).toBe('light');
     expect(shadow.querySelector('.floating-fab')?.getAttribute('data-theme')).toBe('light');
 

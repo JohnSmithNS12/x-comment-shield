@@ -72,8 +72,8 @@ describe('Storage Layer (db.ts)', () => {
     expect(initial.provider).toBe('gemini');
     expect(initial.strictness).toBe('standard');
     expect(initial.autoWhitelistFollowing).toBe(true);
-    expect(initial.autoBlacklistStrikes).toBe(2);
-    expect(initial.blockChinaFlagInId).toBe(true);
+    expect(initial.autoBlacklistStrikes).toBe(0);
+    expect(initial.blockChinaFlagInId).toBe(false);
     expect(initial.whitelistKeywordsEnabled).toBe(true);
     expect(initial.whitelistKeywords).toEqual([]);
     expect(initial.showFactCheckButton).toBe(true);
@@ -156,7 +156,14 @@ describe('Storage Layer (db.ts)', () => {
   it('auto-blacklists repeat offenders based on autoBlacklistStrikes & confidence thresholds', async () => {
     const offender = makeAuthor({ userId: '44401', screenName: 'repeat_troll' });
 
-    // Default strikes = 2
+    // Default strikes = 0 (disabled): nothing is recorded as a blacklist
+    const offDefault = makeAuthor({ userId: '44400', screenName: 'default_off' });
+    expect(await recordViolationAndMaybeBlacklist(offDefault, '疑似网评员', 0.99)).toBe(false);
+    expect(await recordViolationAndMaybeBlacklist(offDefault, '疑似网评员', 0.99)).toBe(false);
+    expect(isBlacklisted('44400')).toBeNull();
+
+    // Opt-in strikes = 2
+    await saveSettings({ autoBlacklistStrikes: 2 });
     const first = await recordViolationAndMaybeBlacklist(offender, '疑似网评员', 0.91);
     expect(first).toBe(false);
     expect(isBlacklisted('44401')).toBeNull();
@@ -164,6 +171,9 @@ describe('Storage Layer (db.ts)', () => {
     const second = await recordViolationAndMaybeBlacklist(offender, '疑似网评员', 0.88);
     expect(second).toBe(true);
     expect(isBlacklisted('44401')?.source).toBe('auto');
+
+    // Already blacklisted -> not reported as newly blacklisted again (no duplicate toast)
+    expect(await recordViolationAndMaybeBlacklist(offender, '疑似网评员', 0.95)).toBe(false);
 
     // Immediate single-strike mode requires confidence >= 0.85 on strike 1
     await saveSettings({ autoBlacklistStrikes: 1 });
@@ -443,6 +453,10 @@ describe('Local Multi-Stage Funnel (localFunnel.ts)', () => {
       }),
     });
 
+    // Off by default
+    expect(runLocalFunnel(flagTweet, getSettings())).toBeNull();
+
+    await saveSettings({ blockChinaFlagInId: true });
     const blockedRes = runLocalFunnel(flagTweet, getSettings());
     expect(blockedRes?.blocked).toBe(true);
     expect(blockedRes?.category).toBe('china_flag_id');
@@ -474,6 +488,7 @@ describe('Local Multi-Stage Funnel (localFunnel.ts)', () => {
       whitelistKeywordsEnabled: true,
       whitelistKeywords: ['开源', '逃离', '/^\\[科普\\]/i'],
       customKeywords: ['敏感测试词'],
+      blockChinaFlagInId: true,
     });
 
     // Seed stale AI blocked cache on tweet wl_1 to verify keyword whitelist overrides stale AI decisions immediately
