@@ -95,17 +95,18 @@ describe('Interface language (中文 / English)', () => {
     expect(text).not.toContain('直球辱骂');
   });
 
-  it('switches the open settings panel between languages from the language selector', async () => {
+  it('switches the open settings panel between languages from the header dropdown', async () => {
     initSettingsPanel();
     openSettingsPanel('api');
     expect(tabLabels()).toContain('快速配置');
 
-    const enBtn = getSettingsShadowRootForTests()!.querySelector<HTMLButtonElement>(
-      '[data-capsule="language"] .seg-btn[data-value="en"]'
-    )!;
-    expect(enBtn).toBeTruthy();
-    enBtn.click();
-    await new Promise((r) => setTimeout(r, 250));
+    const select = getSettingsShadowRootForTests()!.querySelector<HTMLSelectElement>('.lang-select')!;
+    expect(select).toBeTruthy();
+    expect(select.value).toBe('zh');
+    expect(getSettingsShadowRootForTests()!.querySelector('[data-capsule="language"]')).toBeNull();
+    select.value = 'en';
+    select.dispatchEvent(new Event('change'));
+    await new Promise((r) => setTimeout(r, 50));
 
     expect(getSettings().uiLanguage).toBe('en');
     expect(tabLabels()).toEqual(['Quick setup', 'Filter rules', 'Lists', 'Cloud sync', 'Advanced', 'Stats']);
@@ -113,9 +114,11 @@ describe('Interface language (中文 / English)', () => {
     expect(shadow.querySelector('.modal-backdrop')?.getAttribute('data-open')).toBe('true');
     expect(document.querySelectorAll('#xshield-root-host')).toHaveLength(1);
 
-    const zhBtn = shadow.querySelector<HTMLButtonElement>('[data-capsule="language"] .seg-btn[data-value="zh"]')!;
-    zhBtn.click();
-    await new Promise((r) => setTimeout(r, 250));
+    const enSelect = shadow.querySelector<HTMLSelectElement>('.lang-select')!;
+    expect(enSelect.value).toBe('en');
+    enSelect.value = 'zh';
+    enSelect.dispatchEvent(new Event('change'));
+    await new Promise((r) => setTimeout(r, 50));
     expect(getSettings().uiLanguage).toBe('zh');
     expect(tabLabels()).toContain('快速配置');
   });

@@ -606,6 +606,40 @@ function getShadowStyles(): string {
       color: var(--dg-text-sec);
     }
 
+    .lang-select {
+      appearance: none;
+      -webkit-appearance: none;
+      height: 26px;
+      padding: 0 24px 0 10px;
+      border-radius: 999px;
+      border: 1px solid var(--dg-border);
+      background-color: var(--dg-surface);
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Cpath d='M2 3.5l3 3 3-3' fill='none' stroke='%238b98a5' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 8px center;
+      color: var(--dg-text-sec);
+      font: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      color-scheme: dark;
+      transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+    }
+
+    .lang-select:hover {
+      background-color: var(--dg-surface-hover);
+      color: var(--dg-text);
+    }
+
+    .lang-select:focus-visible {
+      outline: 2px solid var(--dg-accent);
+      outline-offset: 1px;
+    }
+
+    .modal-shell[data-theme="light"] .lang-select {
+      color-scheme: light;
+    }
+
     .close-btn {
       appearance: none;
       border: 1px solid var(--dg-border);
@@ -1963,40 +1997,7 @@ function renderApiTab(container: HTMLElement): void {
   }
   engineCard.append(testRow, testStatus);
 
-  // Interface language
-  const langCard = document.createElement('div');
-  langCard.className = 'card';
-  const langText = document.createElement('div');
-  langText.className = 'row-label';
-  const langTitle = document.createElement('strong');
-  langTitle.textContent = '界面语言 / Language';
-  const langDesc = document.createElement('span');
-  langDesc.textContent = tr(
-    '设置面板、评论遮罩、核查卡片与核查摘要的显示语言',
-    'Language for the settings panel, comment masks, fact-check cards and summaries'
-  );
-  langText.append(langTitle, langDesc);
-  const langCapsule = createGlidingCapsule<UiLanguage>(
-    [
-      { key: 'zh', label: '中文' },
-      { key: 'en', label: 'English' },
-    ],
-    settings.uiLanguage,
-    async (val) => {
-      if (val === getSettings().uiLanguage) return;
-      await saveSettings({ uiLanguage: val });
-      // Let the capsule finish its glide before the panel is rebuilt in the new language.
-      setTimeout(() => {
-        rebuildSettingsPanel();
-        ensureSidebarTrigger();
-        showShieldToast(tr('界面语言已切换为中文', 'Interface language set to English'));
-      }, 180);
-    },
-    'language'
-  );
-  langCard.append(langText, langCapsule.element);
-
-  container.append(masterCard, langCard, engineCard);
+  container.append(masterCard, engineCard);
 }
 
 /* ---------------- TAB 2: 过滤规则与防误伤 ---------------- */
@@ -3390,7 +3391,33 @@ export function initSettingsPanel(callbacks: SettingsPanelCallbacks = {}): void 
   closeBtn.setAttribute('aria-label', tr('关闭设置面板', 'Close settings'));
   closeBtn.addEventListener('click', () => closeSettingsPanel());
 
-  headerRight.append(statusPill, closeBtn);
+  const langSelect = document.createElement('select');
+  langSelect.className = 'lang-select';
+  langSelect.title = '界面语言 / Language';
+  langSelect.setAttribute('aria-label', '界面语言 / Language');
+  for (const opt of [
+    { value: 'zh', label: '中文' },
+    { value: 'en', label: 'English' },
+  ] as Array<{ value: UiLanguage; label: string }>) {
+    const o = document.createElement('option');
+    o.value = opt.value;
+    o.textContent = opt.label;
+    langSelect.appendChild(o);
+  }
+  langSelect.value = getSettings().uiLanguage;
+  langSelect.addEventListener('change', async () => {
+    const val: UiLanguage = langSelect.value === 'en' ? 'en' : 'zh';
+    if (val === getSettings().uiLanguage) return;
+    await saveSettings({ uiLanguage: val });
+    // Rebuild after the change event finishes, since it replaces this <select>.
+    setTimeout(() => {
+      rebuildSettingsPanel();
+      ensureSidebarTrigger();
+      showShieldToast(tr('界面语言已切换为中文', 'Interface language set to English'));
+    }, 0);
+  });
+
+  headerRight.append(langSelect, statusPill, closeBtn);
   header.append(brand, headerRight);
 
   // Two-Column Master-Detail Workspace (Vertical Navigation Rail + Content Stage)
