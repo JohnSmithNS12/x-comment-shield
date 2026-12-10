@@ -182,7 +182,7 @@ async function evaluateArticleWithAi(article: HTMLElement): Promise<void> {
     const isTransientError =
       !decision.blocked &&
       decision.confidence === 0 &&
-      /失败|错误|异常|error|fail|timeout|未配置/i.test(decision.reasonLabel || '');
+      /失败|错误|异常|未返回|error|fail|timeout|未配置/i.test(decision.reasonLabel || '');
 
     if (!isTransientError) {
       await setCachedDecision(decision);

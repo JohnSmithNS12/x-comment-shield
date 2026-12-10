@@ -795,8 +795,8 @@
       custom_keyword: true
     },
     autoWhitelistFollowing: true,
-    autoBlacklistStrikes: 2,
-    blockChinaFlagInId: true,
+    autoBlacklistStrikes: 0,
+    blockChinaFlagInId: false,
     whitelistKeywordsEnabled: true,
     whitelistKeywords: [],
     customKeywords: [],
@@ -1335,7 +1335,7 @@
       return false;
     }
     if (localBlacklistMap.has(key)) {
-      return true;
+      return false;
     }
     const prev = ((_a = strikesMap.get(key)) == null ? void 0 : _a.count) ?? 0;
     const nextCount = prev + 1;
@@ -1862,6 +1862,8 @@
   }
   const GIST_BACKUP_FILENAME = "x-comment-shield-backup.json";
   const GITHUB_API_BASE = "https://api.github.com";
+  const MAX_SUBSCRIPTION_CHARS = 5e6;
+  const MAX_IDS_PER_SUBSCRIPTION = 2e5;
   const CSV_HEADER_TOKENS = /* @__PURE__ */ new Set([
     "id",
     "userid",
@@ -2033,7 +2035,13 @@
       if (res.status < 200 || res.status >= 300) {
         throw new Error(`订阅源拉取失败 (${sub.name || cleanUrl}): HTTP ${res.status}`);
       }
+      if (res.text.length > MAX_SUBSCRIPTION_CHARS) {
+        throw new Error(`订阅源过大，已拒绝 (${sub.name || cleanUrl})`);
+      }
       const ids = parseSubscriptionContent(res.text);
+      if (ids.length > MAX_IDS_PER_SUBSCRIPTION) {
+        throw new Error(`订阅源条目过多，已拒绝 (${sub.name || cleanUrl}): ${ids.length}`);
+      }
       for (const id of ids) {
         allRemoteIds.add(id);
       }
@@ -4856,12 +4864,7 @@ ${tweet.text || "(Image-only tweet)"}
   let panelCallbacks = {};
   let renderCurrentTabFn = null;
   let escListenerBound = false;
-  const PRESET_SUBSCRIPTION_TEMPLATES = [
-    {
-      name: "社区共享水军与诈骗账号黑名单 (示例模板)",
-      url: "https://raw.githubusercontent.com/x-comment-shield/community-blocklists/main/trolls-and-bots.txt"
-    }
-  ];
+  const PRESET_SUBSCRIPTION_TEMPLATES = [];
   function ensureSidebarStyles() {
     if (typeof document === "undefined") return;
     if (document.getElementById(SIDEBAR_STYLE_ID)) return;
@@ -6712,9 +6715,9 @@ ${tweet.text || "(Image-only tweet)"}
     const strikeCapsule = createGlidingCapsule(
       [
         { key: 1, label: "1 次" },
-        { key: 2, label: "2 次·默认" },
+        { key: 2, label: "2 次" },
         { key: 3, label: "3 次" },
-        { key: 0, label: "关闭" }
+        { key: 0, label: "关闭·默认" }
       ],
       settings.autoBlacklistStrikes,
       async (val) => {
@@ -7671,7 +7674,7 @@ ${tweet.text || "(Image-only tweet)"}
     const host = document.createElement("div");
     host.id = HOST_ID;
     document.body.appendChild(host);
-    const shadow = host.attachShadow({ mode: "open" });
+    const shadow = host.attachShadow({ mode: "closed" });
     shadowRootRef = shadow;
     const style = document.createElement("style");
     style.textContent = getShadowStyles();
@@ -7974,7 +7977,7 @@ ${tweet.text || "(Image-only tweet)"}
     try {
       const context = getTweetContext(tweet.tweetId);
       const decision = await enqueueAiEvaluation(tweet, context, settings);
-      const isTransientError = !decision.blocked && decision.confidence === 0 && /失败|错误|异常|error|fail|timeout|未配置/i.test(decision.reasonLabel || "");
+      const isTransientError = !decision.blocked && decision.confidence === 0 && /失败|错误|异常|未返回|error|fail|timeout|未配置/i.test(decision.reasonLabel || "");
       if (!isTransientError) {
         await setCachedDecision(decision);
         if (!countedAiEvalIds.has(tweet.tweetId)) {

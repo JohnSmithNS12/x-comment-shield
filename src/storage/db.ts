@@ -23,8 +23,10 @@ export const DEFAULT_SETTINGS: ShieldSettings = {
     custom_keyword: true,
   },
   autoWhitelistFollowing: true,
-  autoBlacklistStrikes: 2,
-  blockChinaFlagInId: true,
+  // Off by default: AI false positives would otherwise become silent permanent blocks.
+  autoBlacklistStrikes: 0,
+  // Off by default: hides accounts by identity rather than by what they wrote.
+  blockChinaFlagInId: false,
   whitelistKeywordsEnabled: true,
   whitelistKeywords: [],
   customKeywords: [],
@@ -747,7 +749,8 @@ export async function recordViolationAndMaybeBlacklist(
   }
 
   if (localBlacklistMap.has(key)) {
-    return true;
+    // Already blacklisted: report false so callers don't announce it as a new block.
+    return false;
   }
 
   const prev = strikesMap.get(key)?.count ?? 0;
