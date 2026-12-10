@@ -19,6 +19,7 @@ import { syncArticleTweetId } from '../src/ui/glassMask';
 function createSettings(overrides: Partial<ShieldSettings> = {}): ShieldSettings {
   return {
     enabled: true,
+    uiLanguage: 'zh',
     provider: 'gemini',
     geminiApiKey: 'test-gemini-key-123',
     jevApiKey: '',

@@ -8,6 +8,7 @@ import type {
   ViolationCategory,
 } from '../types';
 import { httpPostJson } from './http';
+import { tr } from '../i18n';
 
 const GEMINI_DECISIONS_ENDPOINT =
   'https://generativelanguage.googleapis.com/v1beta/decisions';
@@ -672,7 +673,7 @@ export async function testAiConnection(
     return {
       ok: false,
       latencyMs: 0,
-      message: `请先填写 ${label} API Key`,
+      message: tr(`请先填写 ${label} API Key`, `Enter your ${label} API key first`),
     };
   }
 
@@ -700,7 +701,7 @@ export async function testAiConnection(
       return {
         ok: true,
         latencyMs,
-        message: `TypeSafe Jev 连接成功 · ${latencyMs}ms`,
+        message: tr(`TypeSafe Jev 连接成功 · ${latencyMs}ms`, `TypeSafe Jev connected · ${latencyMs}ms`),
       };
     }
 
@@ -728,7 +729,7 @@ export async function testAiConnection(
       return {
         ok: true,
         latencyMs,
-        message: `OpenRouter (${model}) 连接成功 · ${latencyMs}ms`,
+        message: tr(`OpenRouter (${model}) 连接成功 · ${latencyMs}ms`, `OpenRouter (${model}) connected · ${latencyMs}ms`),
       };
     }
 
@@ -753,14 +754,14 @@ export async function testAiConnection(
     );
 
     if (!resp || typeof resp !== 'object') {
-      throw new Error('响应格式异常');
+      throw new Error(tr('响应格式异常', 'Unexpected response format'));
     }
 
     const latencyMs = Math.max(1, Date.now() - start);
     return {
       ok: true,
       latencyMs,
-      message: `Gemini Decision 1 连接成功 · ${latencyMs}ms`,
+      message: tr(`Gemini Decision 1 连接成功 · ${latencyMs}ms`, `Gemini Decision 1 connected · ${latencyMs}ms`),
     };
   } catch (err) {
     const latencyMs = Math.max(1, Date.now() - start);
@@ -768,7 +769,7 @@ export async function testAiConnection(
     return {
       ok: false,
       latencyMs,
-      message: `连接失败: ${errMsg}`,
+      message: tr(`连接失败: ${errMsg}`, `Connection failed: ${errMsg}`),
     };
   }
 }

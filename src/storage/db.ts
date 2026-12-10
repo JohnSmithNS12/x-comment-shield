@@ -6,9 +6,11 @@ import type {
   ShieldStats,
   TweetAuthor,
 } from '../types';
+import { setUiLanguage, tr } from '../i18n';
 
 export const DEFAULT_SETTINGS: ShieldSettings = {
   enabled: true,
+  uiLanguage: 'zh',
   provider: 'gemini',
   geminiApiKey: '',
   jevApiKey: '',
@@ -121,6 +123,7 @@ function mergeWithDefaultSettings(raw: Partial<ShieldSettings> | null | undefine
   }
   return {
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_SETTINGS.enabled,
+    uiLanguage: raw.uiLanguage === 'en' || raw.uiLanguage === 'zh' ? raw.uiLanguage : DEFAULT_SETTINGS.uiLanguage,
     provider:
       raw.provider === 'gemini' || raw.provider === 'jev' || raw.provider === 'openrouter'
         ? raw.provider
@@ -335,6 +338,7 @@ function ensureKvHydrated(): void {
   const rawSettings = parseKvJson<Partial<ShieldSettings>>(readKvRaw(KV_SETTINGS_KEY));
   if (rawSettings) {
     currentSettings = mergeWithDefaultSettings(rawSettings);
+    setUiLanguage(currentSettings.uiLanguage);
   }
 
   const rawStats = parseKvJson<Partial<ShieldStats>>(readKvRaw(KV_STATS_KEY));
@@ -555,6 +559,7 @@ export async function saveSettings(partial: Partial<ShieldSettings>): Promise<Sh
     },
   });
   currentSettings = merged;
+  setUiLanguage(currentSettings.uiLanguage);
   writeKvRaw(KV_SETTINGS_KEY, currentSettings);
 
   const snapshot = cloneSettings(currentSettings);
@@ -885,11 +890,11 @@ export async function importBackupJson(
   try {
     parsed = JSON.parse(jsonStr);
   } catch {
-    throw new Error('无效的 JSON 备份文件格式');
+    throw new Error(tr('无效的 JSON 备份文件格式', 'Invalid JSON backup file'));
   }
 
   if (!parsed || typeof parsed !== 'object') {
-    throw new Error('备份文件内容必须为 JSON 对象');
+    throw new Error(tr('备份文件内容必须为 JSON 对象', 'Backup file must contain a JSON object'));
   }
 
   const data = parsed as {
@@ -999,6 +1004,7 @@ export async function resetStorageForTests(): Promise<void> {
     // Ignore
   }
   currentSettings = cloneSettings(DEFAULT_SETTINGS);
+  setUiLanguage(currentSettings.uiLanguage);
   currentStats = { ...DEFAULT_STATS };
   kvHydrated = false;
   settingsListeners.clear();

@@ -8,6 +8,7 @@ import {
   setRemoteBlacklistIds,
 } from '../storage/db';
 import type { ShieldSettings, SubscriptionSource } from '../types';
+import { tr } from '../i18n';
 
 const GIST_BACKUP_FILENAME = 'x-comment-shield-backup.json';
 const GITHUB_API_BASE = 'https://api.github.com';
@@ -64,10 +65,10 @@ function httpRequestText(
           });
         },
         onerror: (err) => {
-          reject(new Error(`网络请求失败 (${url}): ${String(err)}`));
+          reject(new Error(tr(`网络请求失败 (${url}): ${String(err)}`, `Network request failed (${url}): ${String(err)}`)));
         },
         ontimeout: () => {
-          reject(new Error(`网络请求超时 (${url})`));
+          reject(new Error(tr(`网络请求超时 (${url})`, `Network request timed out (${url})`)));
         },
       });
     });
@@ -231,16 +232,16 @@ export async function syncAllSubscriptions(
     });
 
     if (res.status < 200 || res.status >= 300) {
-      throw new Error(`订阅源拉取失败 (${sub.name || cleanUrl}): HTTP ${res.status}`);
+      throw new Error(tr(`订阅源拉取失败 (${sub.name || cleanUrl}): HTTP ${res.status}`, `Failed to fetch subscription (${sub.name || cleanUrl}): HTTP ${res.status}`));
     }
 
     if (res.text.length > MAX_SUBSCRIPTION_CHARS) {
-      throw new Error(`订阅源过大，已拒绝 (${sub.name || cleanUrl})`);
+      throw new Error(tr(`订阅源过大，已拒绝 (${sub.name || cleanUrl})`, `Subscription too large, rejected (${sub.name || cleanUrl})`));
     }
 
     const ids = parseSubscriptionContent(res.text);
     if (ids.length > MAX_IDS_PER_SUBSCRIPTION) {
-      throw new Error(`订阅源条目过多，已拒绝 (${sub.name || cleanUrl}): ${ids.length}`);
+      throw new Error(tr(`订阅源条目过多，已拒绝 (${sub.name || cleanUrl}): ${ids.length}`, `Subscription has too many entries, rejected (${sub.name || cleanUrl}): ${ids.length}`));
     }
     for (const id of ids) {
       allRemoteIds.add(id);
@@ -280,7 +281,7 @@ export async function syncWithGist(
 ): Promise<{ gistId: string; mergedCount: number }> {
   const token = settings.gistToken?.trim();
   if (!token) {
-    throw new Error('请先填写 GitHub Personal Access Token (需勾选 gist 权限)');
+    throw new Error(tr('请先填写 GitHub Personal Access Token (需勾选 gist 权限)', 'Enter a GitHub Personal Access Token first (with gist scope)'));
   }
 
   const headers: Record<string, string> = {
@@ -302,7 +303,7 @@ export async function syncWithGist(
     );
 
     if (getRes.status < 200 || getRes.status >= 300) {
-      throw new Error(`读取 GitHub Gist 失败: HTTP ${getRes.status}`);
+      throw new Error(tr(`读取 GitHub Gist 失败: HTTP ${getRes.status}`, `Failed to read GitHub Gist: HTTP ${getRes.status}`));
     }
 
     const gistData = JSON.parse(getRes.text) as GistApiResponse;
@@ -329,7 +330,7 @@ export async function syncWithGist(
     );
 
     if (patchRes.status < 200 || patchRes.status >= 300) {
-      throw new Error(`更新 GitHub Gist 失败: HTTP ${patchRes.status}`);
+      throw new Error(tr(`更新 GitHub Gist 失败: HTTP ${patchRes.status}`, `Failed to update GitHub Gist: HTTP ${patchRes.status}`));
     }
 
     const mergedCount = getBlacklist().length + getWhitelist().length;
@@ -356,13 +357,13 @@ export async function syncWithGist(
   });
 
   if (createRes.status < 200 || createRes.status >= 300) {
-    throw new Error(`创建 GitHub Gist 失败: HTTP ${createRes.status}`);
+    throw new Error(tr(`创建 GitHub Gist 失败: HTTP ${createRes.status}`, `Failed to create GitHub Gist: HTTP ${createRes.status}`));
   }
 
   const createdGist = JSON.parse(createRes.text) as GistApiResponse;
   const newGistId = createdGist.id?.trim();
   if (!newGistId) {
-    throw new Error('GitHub Gist 创建响应缺少 id 字段');
+    throw new Error(tr('GitHub Gist 创建响应缺少 id 字段', 'GitHub Gist create response is missing the id field'));
   }
 
   await saveSettings({ gistId: newGistId });

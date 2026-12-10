@@ -82,12 +82,14 @@ export interface SubscriptionSource {
 }
 
 export type AiProvider = 'gemini' | 'jev' | 'openrouter';
+export type UiLanguage = 'zh' | 'en';
 export type StrictnessLevel = 'relaxed' | 'standard' | 'strict';
 export type FactCheckThinkingLevel = 'low' | 'medium' | 'high' | 'xhigh';
 export type FactCheckImageQuality = 'low' | 'medium' | 'high';
 
 export interface ShieldSettings {
   enabled: boolean;
+  uiLanguage: UiLanguage;
   provider: AiProvider;
   geminiApiKey: string;
   jevApiKey: string;

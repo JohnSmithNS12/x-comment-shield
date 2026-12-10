@@ -6,6 +6,7 @@ import type {
   ShieldSettings,
   StrictnessLevel,
   SubscriptionSource,
+  UiLanguage,
 } from '../types';
 import {
   addBlacklist,
@@ -25,6 +26,7 @@ import { syncAllSubscriptions, syncWithGist } from '../sync/cloudSync';
 import { testAiConnection } from '../ai/decisionEngine';
 import { detectXTheme, showShieldToast } from './glassMask';
 import { createIconElement, type IconName } from './icons';
+import { tr, trReason } from '../i18n';
 
 const HOST_ID = 'xshield-root-host';
 const SIDEBAR_STYLE_ID = 'xshield-sidebar-styles';
@@ -48,6 +50,7 @@ let blacklistSearchQuery = '';
 let panelCallbacks: SettingsPanelCallbacks = {};
 let renderCurrentTabFn: (() => void) | null = null;
 let escListenerBound = false;
+let settingsListenerBound = false;
 
 // NOTE: The original preset pointed at github.com/x-comment-shield, an account that does not
 // exist. Anyone could register it and push a blocklist to every user who clicked the preset,
@@ -150,6 +153,9 @@ export function ensureSidebarTrigger(): void {
   if (existing) {
     existing.setAttribute('data-theme', theme);
     existing.setAttribute('data-compact', isCompact ? 'true' : 'false');
+    existing.title = tr('净化设置 (X Comment Shield)', 'Shield Settings (X Comment Shield)');
+    const existingLabel = existing.querySelector<HTMLElement>('.xshield-sidebar-label');
+    if (existingLabel) existingLabel.textContent = tr('净化设置', 'Shield Settings');
     return;
   }
 
@@ -159,7 +165,7 @@ export function ensureSidebarTrigger(): void {
   existing.setAttribute('data-xshield-nav-item', 'true');
   existing.setAttribute('data-theme', theme);
   existing.setAttribute('data-compact', isCompact ? 'true' : 'false');
-  existing.title = '净化设置 (X Comment Shield)';
+  existing.title = tr('净化设置 (X Comment Shield)', 'Shield Settings (X Comment Shield)');
 
   const icon = document.createElement('span');
   icon.className = 'xshield-sidebar-icon';
@@ -167,7 +173,7 @@ export function ensureSidebarTrigger(): void {
 
   const label = document.createElement('span');
   label.className = 'xshield-sidebar-label';
-  label.textContent = '净化设置';
+  label.textContent = tr('净化设置', 'Shield Settings');
 
   existing.append(icon, label);
   existing.addEventListener('click', (e) => {
@@ -191,7 +197,7 @@ function syncPanelThemeAndStatus(): void {
   }
   if (headerStatusDotRef && headerStatusTextRef) {
     headerStatusDotRef.setAttribute('data-on', enabled ? 'true' : 'false');
-    headerStatusTextRef.textContent = enabled ? '守护中' : '已暂停';
+    headerStatusTextRef.textContent = enabled ? tr('守护中', 'Active') : tr('已暂停', 'Paused');
   }
 }
 
@@ -598,6 +604,40 @@ function getShadowStyles(): string {
       font-size: 11.5px;
       font-weight: 600;
       color: var(--dg-text-sec);
+    }
+
+    .lang-select {
+      appearance: none;
+      -webkit-appearance: none;
+      height: 26px;
+      padding: 0 24px 0 10px;
+      border-radius: 999px;
+      border: 1px solid var(--dg-border);
+      background-color: var(--dg-surface);
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Cpath d='M2 3.5l3 3 3-3' fill='none' stroke='%238b98a5' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 8px center;
+      color: var(--dg-text-sec);
+      font: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      color-scheme: dark;
+      transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+    }
+
+    .lang-select:hover {
+      background-color: var(--dg-surface-hover);
+      color: var(--dg-text);
+    }
+
+    .lang-select:focus-visible {
+      outline: 2px solid var(--dg-accent);
+      outline-offset: 1px;
+    }
+
+    .modal-shell[data-theme="light"] .lang-select {
+      color-scheme: light;
     }
 
     .close-btn {
@@ -1669,7 +1709,7 @@ function createPasswordWithEye(
   const setEyeContent = (visible: boolean) => {
     eyeBtn.replaceChildren();
     const txt = document.createElement('span');
-    txt.textContent = visible ? '隐藏' : '显示';
+    txt.textContent = visible ? tr('隐藏', 'Hide') : tr('显示', 'Show');
     eyeBtn.append(createIconElement(visible ? 'eyeOff' : 'eye', 13), txt);
   };
   setEyeContent(false);
@@ -1709,15 +1749,15 @@ function renderApiTab(container: HTMLElement): void {
   mEyebrow.className = 'section-eyebrow';
   mEyebrow.textContent = 'PROTECTION ENGINE';
   const mTitle = document.createElement('strong');
-  mTitle.textContent = '启用 X Comment Shield 智能评论净化';
+  mTitle.textContent = tr('启用 X Comment Shield 智能评论净化', 'Enable X Comment Shield comment filtering');
   const mDesc = document.createElement('span');
-  mDesc.textContent = '开启后自动对评论区执行多级漏斗过滤与液态毛玻璃防剧透遮罩';
+  mDesc.textContent = tr('开启后自动对评论区执行多级漏斗过滤与液态毛玻璃防剧透遮罩', 'Filters replies through multiple layers and covers flagged ones with a frosted-glass mask');
   masterText.append(mEyebrow, mTitle, mDesc);
 
   const masterToggle = createSwitch(settings.enabled, async (checked) => {
     await saveSettings({ enabled: checked });
     syncPanelThemeAndStatus();
-    showShieldToast(checked ? '已开启智能评论净化' : '已暂停评论净化');
+    showShieldToast(checked ? tr('已开启智能评论净化', 'Comment filtering enabled') : tr('已暂停评论净化', 'Comment filtering paused'));
   });
 
   masterRow.append(masterText, masterToggle);
@@ -1729,11 +1769,11 @@ function renderApiTab(container: HTMLElement): void {
 
   const eHeader = document.createElement('div');
   eHeader.className = 'card-title';
-  eHeader.appendChild(createCardHeading('bolt', 'AI 语义识别与联网核查引擎'));
+  eHeader.appendChild(createCardHeading('bolt', tr('AI 语义识别与联网核查引擎', 'AI filtering & fact-check engine')));
 
   const providerLabel = document.createElement('span');
   providerLabel.className = 'field-label';
-  providerLabel.textContent = '选择服务模式';
+  providerLabel.textContent = tr('选择服务模式', 'Choose a provider');
 
   const providerChoices: Array<{
     value: AiProvider;
@@ -1744,18 +1784,18 @@ function renderApiTab(container: HTMLElement): void {
     {
       value: 'gemini',
       name: 'Google Gemini',
-      badge: '单 Key 推荐',
-      sub: 'Gemini Decision 1 过滤 + Gemini 4 Hydrogen 联网核查',
+      badge: tr('单 Key 推荐', 'Recommended · 1 key'),
+      sub: tr('Gemini Decision 1 过滤 + Gemini 4 Hydrogen 联网核查', 'Gemini Decision 1 filtering + Gemini 4 Hydrogen fact checks'),
     },
     {
       value: 'jev',
       name: 'TypeSafe Jev',
-      sub: '极速并行分类 + 可选 Gemini 联网核查',
+      sub: tr('极速并行分类 + 可选 Gemini 联网核查', 'Fast parallel classification + optional Gemini fact checks'),
     },
     {
       value: 'openrouter',
       name: 'OpenRouter',
-      sub: '多模型聚合网关 (支持自定义模型)',
+      sub: tr('多模型聚合网关 (支持自定义模型)', 'Multi-model gateway (custom models supported)'),
     },
   ];
 
@@ -1803,7 +1843,7 @@ function renderApiTab(container: HTMLElement): void {
     const info = document.createElement('p');
     info.className = 'card-desc';
     info.textContent =
-      '仅需填写 1 个免费或付费 Gemini API Key，即可同时驱动 gemini-decision-1 与 gemini-4-hydrogen 联网多模态核查。';
+      tr('仅需填写 1 个免费或付费 Gemini API Key，即可同时驱动 gemini-decision-1 与 gemini-4-hydrogen 联网多模态核查。', 'One free or paid Gemini API key powers both gemini-decision-1 filtering and gemini-4-hydrogen fact checks.');
 
     const keyLabel = document.createElement('label');
     keyLabel.className = 'field-label';
@@ -1811,7 +1851,7 @@ function renderApiTab(container: HTMLElement): void {
 
     const pwdField = createPasswordWithEye(
       settings.geminiApiKey,
-      '粘贴 AIzaSy... 开头的 API Key',
+      tr('粘贴 AIzaSy... 开头的 API Key', 'Paste your API key (starts with AIzaSy...)'),
       async (val) => {
         currentDraft.geminiApiKey = val;
         await saveSettings({ geminiApiKey: val });
@@ -1822,10 +1862,10 @@ function renderApiTab(container: HTMLElement): void {
   } else if (settings.provider === 'jev') {
     const jevLabel = document.createElement('label');
     jevLabel.className = 'field-label';
-    jevLabel.textContent = 'TypeSafe Jev API Key (用于评论极速过滤)';
+    jevLabel.textContent = tr('TypeSafe Jev API Key (用于评论极速过滤)', 'TypeSafe Jev API key (fast comment filtering)');
     const jevField = createPasswordWithEye(
       settings.jevApiKey,
-      '粘贴 TypeSafe Jev Key',
+      tr('粘贴 TypeSafe Jev Key', 'Paste your TypeSafe Jev key'),
       async (val) => {
         currentDraft.jevApiKey = val;
         await saveSettings({ jevApiKey: val });
@@ -1834,10 +1874,10 @@ function renderApiTab(container: HTMLElement): void {
 
     const gemFallbackLabel = document.createElement('label');
     gemFallbackLabel.className = 'field-label';
-    gemFallbackLabel.textContent = '可选：Google Gemini API Key (用于「核查」联网识图事实核查)';
+    gemFallbackLabel.textContent = tr('可选：Google Gemini API Key (用于「核查」联网识图事实核查)', 'Optional: Google Gemini API key (for fact checks)');
     const gemField = createPasswordWithEye(
       settings.geminiApiKey,
-      '可选：填入 AIzaSy... 以启用 Gemini 4 Hydrogen 联网核查',
+      tr('可选：填入 AIzaSy... 以启用 Gemini 4 Hydrogen 联网核查', 'Optional: paste AIzaSy... to enable Gemini 4 Hydrogen fact checks'),
       async (val) => {
         currentDraft.geminiApiKey = val;
         await saveSettings({ geminiApiKey: val });
@@ -1851,7 +1891,7 @@ function renderApiTab(container: HTMLElement): void {
     orLabel.textContent = 'OpenRouter API Key';
     const orField = createPasswordWithEye(
       settings.openrouterApiKey,
-      '粘贴 sk-or-v1-... 开头的 API Key',
+      tr('粘贴 sk-or-v1-... 开头的 API Key', 'Paste your API key (starts with sk-or-v1-...)'),
       async (val) => {
         currentDraft.openrouterApiKey = val;
         await saveSettings({ openrouterApiKey: val });
@@ -1864,7 +1904,7 @@ function renderApiTab(container: HTMLElement): void {
     const fmWrap = document.createElement('div');
     const filterModelLabel = document.createElement('label');
     filterModelLabel.className = 'field-label';
-    filterModelLabel.textContent = '评论过滤模型';
+    filterModelLabel.textContent = tr('评论过滤模型', 'Comment filter model');
     const filterModelInput = document.createElement('input');
     filterModelInput.type = 'text';
     filterModelInput.value = settings.openrouterFilterModel || 'google/gemini-3.5-flash-lite';
@@ -1878,7 +1918,7 @@ function renderApiTab(container: HTMLElement): void {
     const factWrap = document.createElement('div');
     const factModelLabel = document.createElement('label');
     factModelLabel.className = 'field-label';
-    factModelLabel.textContent = '联网事实核查模型';
+    factModelLabel.textContent = tr('联网事实核查模型', 'Fact-check model');
     const factModelInput = document.createElement('input');
     factModelInput.type = 'text';
     factModelInput.value = settings.openrouterFactModel || 'google/gemini-4-hydrogen:online';
@@ -1906,7 +1946,7 @@ function renderApiTab(container: HTMLElement): void {
   const setTestBtnState = (testing: boolean) => {
     testBtn.replaceChildren();
     const txt = document.createElement('span');
-    txt.textContent = testing ? '正在测试连接...' : '一键测试连接';
+    txt.textContent = testing ? tr('正在测试连接...', 'Testing...') : tr('一键测试连接', 'Test connection');
     testBtn.append(createIconElement(testing ? 'refresh' : 'bolt', 14), txt);
   };
   setTestBtnState(false);
@@ -1923,20 +1963,20 @@ function renderApiTab(container: HTMLElement): void {
     setTestBtnState(true);
     testStatus.style.display = 'flex';
     testStatus.className = 'status-banner status-info';
-    testStatus.textContent = '正在连接 AI 接口验证密钥有效性...';
+    testStatus.textContent = tr('正在连接 AI 接口验证密钥有效性...', 'Contacting the AI service to check your key...');
 
     try {
       const res = await testAiConnection(merged);
       if (res.ok) {
         testStatus.className = 'status-banner status-ok';
-        testStatus.textContent = `连接成功 · ${res.latencyMs}ms (${res.message || '工作正常'})`;
+        testStatus.textContent = tr(`连接成功 · ${res.latencyMs}ms (${res.message || '工作正常'})`, `Connected · ${res.latencyMs}ms (${res.message || 'working'})`);
       } else {
         testStatus.className = 'status-banner status-err';
-        testStatus.textContent = `连接失败 · ${res.message || '请检查 API Key 是否正确'}`;
+        testStatus.textContent = tr(`连接失败 · ${res.message || '请检查 API Key 是否正确'}`, `Connection failed · ${res.message || 'check that the API key is correct'}`);
       }
     } catch (err) {
       testStatus.className = 'status-banner status-err';
-      testStatus.textContent = `测试异常：${err instanceof Error ? err.message : String(err)}`;
+      testStatus.textContent = tr(`测试异常：${err instanceof Error ? err.message : String(err)}`, `Test error: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       testBtn.disabled = false;
       setTestBtnState(false);
@@ -1951,7 +1991,7 @@ function renderApiTab(container: HTMLElement): void {
     getKeyLink.target = '_blank';
     getKeyLink.rel = 'noopener noreferrer';
     const lkTxt = document.createElement('span');
-    lkTxt.textContent = '前往 Google AI Studio 免费获取 Key';
+    lkTxt.textContent = tr('前往 Google AI Studio 免费获取 Key', 'Get a free key from Google AI Studio');
     getKeyLink.append(createIconElement('external', 13), lkTxt);
     testRow.appendChild(getKeyLink);
   }
@@ -1973,12 +2013,12 @@ function renderRulesTab(container: HTMLElement): void {
 
   const sHeader = document.createElement('div');
   sHeader.className = 'card-title';
-  sHeader.appendChild(createCardHeading('sliders', '判定严格度'));
+  sHeader.appendChild(createCardHeading('sliders', tr('判定严格度', 'Strictness')));
 
   const strictLevels: Array<{ key: StrictnessLevel; label: string; desc: string }> = [
-    { key: 'relaxed', label: '宽松', desc: '仅拦截直球辱骂与高确定性刷屏，最大程度保留辩论自由。' },
-    { key: 'standard', label: '标准 · 推荐', desc: '结合原帖语境豁免「反讽 / 高级黑 / 引用批评」，精准屏蔽恶意回复。' },
-    { key: 'strict', label: '严格', desc: '更积极折叠阴阳怪气、引战煽动与低质灌水，适合清净阅读。' },
+    { key: 'relaxed', label: tr('宽松', 'Relaxed'), desc: tr('仅拦截直球辱骂与高确定性刷屏，最大程度保留辩论自由。', 'Only masks direct abuse and obvious spam; keeps debate as open as possible.') },
+    { key: 'standard', label: tr('标准 · 推荐', 'Standard'), desc: tr('结合原帖语境豁免「反讽 / 高级黑 / 引用批评」，精准屏蔽恶意回复。', 'Recommended. Uses the original post as context to allow irony and critical quoting, and masks hostile replies.') },
+    { key: 'strict', label: tr('严格', 'Strict'), desc: tr('更积极折叠阴阳怪气、引战煽动与低质灌水，适合清净阅读。', 'Masks snark, flame-baiting and low-effort spam more aggressively for a quieter feed.') },
   ];
 
   const currentStrict = strictLevels.find((l) => l.key === settings.strictness) ?? strictLevels[1];
@@ -2003,16 +2043,16 @@ function renderRulesTab(container: HTMLElement): void {
   safetyCard.className = 'card';
   const sfHeader = document.createElement('div');
   sfHeader.className = 'card-title';
-  sfHeader.appendChild(createCardHeading('check', '防误伤与自动拉黑策略'));
+  sfHeader.appendChild(createCardHeading('check', tr('防误伤与自动拉黑策略', 'False-positive protection & auto-blacklist')));
 
   const followRow = document.createElement('div');
   followRow.className = 'row-between';
   const followLbl = document.createElement('div');
   followLbl.className = 'row-label';
   const fSt = document.createElement('strong');
-  fSt.textContent = '自动豁免我已关注的账号 (推荐)';
+  fSt.textContent = tr('自动豁免我已关注的账号 (推荐)', 'Always allow accounts I follow (recommended)');
   const fSp = document.createElement('span');
-  fSp.textContent = 'Following 好友直接放行，零误伤且省额度';
+  fSp.textContent = tr('Following 好友直接放行，零误伤且省额度', 'Replies from accounts you follow are never masked and cost no AI quota');
   followLbl.append(fSt, fSp);
   followRow.append(
     followLbl,
@@ -2024,14 +2064,14 @@ function renderRulesTab(container: HTMLElement): void {
   const strikeLabel = document.createElement('span');
   strikeLabel.className = 'field-label';
   strikeLabel.style.marginBottom = '0';
-  strikeLabel.textContent = '自动记入永久黑名单阈值';
+  strikeLabel.textContent = tr('自动记入永久黑名单阈值', 'Auto-blacklist after this many AI flags');
 
   const strikeCapsule = createGlidingCapsule<number>(
     [
-      { key: 1, label: '1 次' },
-      { key: 2, label: '2 次' },
-      { key: 3, label: '3 次' },
-      { key: 0, label: '关闭·默认' },
+      { key: 1, label: tr('1 次', '1 flag') },
+      { key: 2, label: tr('2 次', '2 flags') },
+      { key: 3, label: tr('3 次', '3 flags') },
+      { key: 0, label: tr('关闭·默认', 'Off · default') },
     ],
     settings.autoBlacklistStrikes,
     async (val) => {
@@ -2048,7 +2088,7 @@ function renderRulesTab(container: HTMLElement): void {
   catCard.className = 'card';
   const cHeader = document.createElement('div');
   cHeader.className = 'card-title';
-  cHeader.appendChild(createCardHeading('shield', '净化类别与交互按钮开关'));
+  cHeader.appendChild(createCardHeading('shield', tr('净化类别与交互按钮开关', 'Filter categories & buttons')));
   catCard.appendChild(cHeader);
 
   const switchGrid = document.createElement('div');
@@ -2061,58 +2101,58 @@ function renderRulesTab(container: HTMLElement): void {
     onToggle: (v: boolean) => Promise<void>;
   }> = [
     {
-      title: '直球辱骂与人身攻击',
-      desc: '拦截脏话咒骂（自动区分引用批评）',
+      title: tr('直球辱骂与人身攻击', 'Direct abuse & personal attacks'),
+      desc: tr('拦截脏话咒骂（自动区分引用批评）', 'Masks insults and slurs (quoting to criticize is allowed)'),
       checked: settings.categories.direct_abuse,
       onToggle: async (v) => {
         await saveSettings({ categories: { ...getSettings().categories, direct_abuse: v } });
       },
     },
     {
-      title: '歪曲事实 / 网评员与极端言论',
-      desc: '识别洗地控评话术及水军矩阵回复',
+      title: tr('歪曲事实 / 网评员与极端言论', 'Distortion / paid trolls & extremist talk'),
+      desc: tr('识别洗地控评话术及水军矩阵回复', 'Detects coordinated talking points and troll-farm replies'),
       checked: settings.categories.propaganda_troll,
       onToggle: async (v) => {
         await saveSettings({ categories: { ...getSettings().categories, propaganda_troll: v } });
       },
     },
     {
-      title: 'AI 生成废话 (AI Slop)',
-      desc: '折叠复读机总结与骗互动机器人评论',
+      title: tr('AI 生成废话 (AI Slop)', 'AI-generated slop'),
+      desc: tr('折叠复读机总结与骗互动机器人评论', 'Masks parroted summaries and engagement-bait bot replies'),
       checked: settings.categories.ai_slop,
       onToggle: async (v) => {
         await saveSettings({ categories: { ...getSettings().categories, ai_slop: v } });
       },
     },
     {
-      title: '屏蔽 ID / 昵称含中国国旗 🇨🇳',
-      desc: '本地 0 延迟拦截（已关注与白名单除外）',
+      title: tr('屏蔽 ID / 昵称含中国国旗 🇨🇳', 'Mask accounts with 🇨🇳 in name or handle'),
+      desc: tr('本地 0 延迟拦截（已关注与白名单除外）', 'Local, instant (followed and whitelisted accounts excepted)'),
       checked: settings.blockChinaFlagInId,
       onToggle: async (v) => {
         await saveSettings({ blockChinaFlagInId: v });
-        showShieldToast(v ? '已开启：屏蔽 ID 含中国国旗 🇨🇳' : '已关闭：屏蔽 ID 含中国国旗 🇨🇳');
+        showShieldToast(v ? tr('已开启：屏蔽 ID 含中国国旗 🇨🇳', 'On: mask accounts with 🇨🇳 in name') : tr('已关闭：屏蔽 ID 含中国国旗 🇨🇳', 'Off: mask accounts with 🇨🇳 in name'));
       },
     },
     {
-      title: '关键词白名单豁免',
-      desc: '命中「关键词白名单」直接放行 (0 Token)',
+      title: tr('关键词白名单豁免', 'Whitelist keywords'),
+      desc: tr('命中「关键词白名单」直接放行 (0 Token)', 'Replies matching a whitelist keyword are always allowed (no AI cost)'),
       checked: settings.whitelistKeywordsEnabled,
       onToggle: async (v) => {
         await saveSettings({ whitelistKeywordsEnabled: v });
-        showShieldToast(v ? '已开启关键词白名单豁免' : '已暂停关键词白名单豁免');
+        showShieldToast(v ? tr('已开启关键词白名单豁免', 'Whitelist keywords on') : tr('已暂停关键词白名单豁免', 'Whitelist keywords paused'));
       },
     },
     {
-      title: '自定义屏蔽词',
-      desc: '本地 0 延迟匹配自定义词与正则',
+      title: tr('自定义屏蔽词', 'Custom block words'),
+      desc: tr('本地 0 延迟匹配自定义词与正则', 'Local, instant matching of your words and regexes'),
       checked: settings.categories.custom_keyword,
       onToggle: async (v) => {
         await saveSettings({ categories: { ...getSettings().categories, custom_keyword: v } });
       },
     },
     {
-      title: '显示推文行内「核查」按钮',
-      desc: '在每条推文底部操作栏显示「核查」按钮，一键调用 Google 搜索与多模态识图查证真伪',
+      title: tr('显示推文行内「核查」按钮', 'Show the "Fact check" button on posts'),
+      desc: tr('在每条推文底部操作栏显示「核查」按钮，一键调用 Google 搜索与多模态识图查证真伪', 'Adds a "Fact check" button to each post that verifies it with Google Search and image analysis'),
       checked: settings.showFactCheckButton,
       onToggle: async (v) => {
         await saveSettings({ showFactCheckButton: v });
@@ -2147,17 +2187,17 @@ function renderRulesTab(container: HTMLElement): void {
   saveWlKwBtn.type = 'button';
   saveWlKwBtn.className = 'btn btn-outline-blue btn-sm';
   const wlSaveTxt = document.createElement('span');
-  wlSaveTxt.textContent = '保存';
+  wlSaveTxt.textContent = tr('保存', 'Save');
   saveWlKwBtn.append(createIconElement('check', 12), wlSaveTxt);
-  wlKwHeader.append(createCardHeading('check', '关键词白名单 / 正则豁免'), saveWlKwBtn);
+  wlKwHeader.append(createCardHeading('check', tr('关键词白名单 / 正则豁免', 'Whitelist keywords / regexes')), saveWlKwBtn);
 
   const wlKwDesc = document.createElement('p');
   wlKwDesc.className = 'card-desc';
-  wlKwDesc.textContent = '每行一条，正文或作者昵称/ID 命中即豁免：';
+  wlKwDesc.textContent = tr('每行一条，正文或作者昵称/ID 命中即豁免：', 'One per line. A match in the reply text or the author name/handle always allows it:');
 
   const wlKwTextarea = document.createElement('textarea');
   wlKwTextarea.className = 'compact-textarea';
-  wlKwTextarea.placeholder = '例如：\n求出处\n开源\n/^\\[科普\\]/i';
+  wlKwTextarea.placeholder = tr('例如：\n求出处\n开源\n/^\\[科普\\]/i', 'For example:\nsource?\nopen source\n/^\\[FAQ\\]/i');
   wlKwTextarea.value = (settings.whitelistKeywords || []).join('\n');
 
   const persistWhitelistKeywords = async (toast = false) => {
@@ -2167,7 +2207,7 @@ function renderRulesTab(container: HTMLElement): void {
       .filter(Boolean);
     await saveSettings({ whitelistKeywords: lines });
     if (toast) {
-      showShieldToast(`已保存 ${lines.length} 条关键词白名单规则`);
+      showShieldToast(tr(`已保存 ${lines.length} 条关键词白名单规则`, `Saved ${lines.length} whitelist keyword rules`));
     }
   };
 
@@ -2183,17 +2223,17 @@ function renderRulesTab(container: HTMLElement): void {
   saveKwBtn.type = 'button';
   saveKwBtn.className = 'btn btn-outline-blue btn-sm';
   const kwSaveTxt = document.createElement('span');
-  kwSaveTxt.textContent = '保存';
+  kwSaveTxt.textContent = tr('保存', 'Save');
   saveKwBtn.append(createIconElement('check', 12), kwSaveTxt);
-  kwHeader.append(createCardHeading('ban', '自定义屏蔽词 / 正则表达式'), saveKwBtn);
+  kwHeader.append(createCardHeading('ban', tr('自定义屏蔽词 / 正则表达式', 'Custom block words / regexes')), saveKwBtn);
 
   const kwDesc = document.createElement('p');
   kwDesc.className = 'card-desc';
-  kwDesc.textContent = '每行一条，支持不区分大小写关键词或 /正则/i：';
+  kwDesc.textContent = tr('每行一条，支持不区分大小写关键词或 /正则/i：', 'One per line. Case-insensitive keywords or /regex/i:');
 
   const kwTextarea = document.createElement('textarea');
   kwTextarea.className = 'compact-textarea';
-  kwTextarea.placeholder = '例如：\n电报群\n免费领币\n/加微\\s*[a-zA-Z0-9_-]{5,}/i';
+  kwTextarea.placeholder = tr('例如：\n电报群\n免费领币\n/加微\\s*[a-zA-Z0-9_-]{5,}/i', 'For example:\ntelegram group\nfree airdrop\n/dm\\s+me\\s+for\\s+\\w+/i');
   kwTextarea.value = (settings.customKeywords || []).join('\n');
 
   const persistKeywords = async (toast = false) => {
@@ -2203,7 +2243,7 @@ function renderRulesTab(container: HTMLElement): void {
       .filter(Boolean);
     await saveSettings({ customKeywords: lines });
     if (toast) {
-      showShieldToast(`已保存 ${lines.length} 条自定义屏蔽规则`);
+      showShieldToast(tr(`已保存 ${lines.length} 条自定义屏蔽规则`, `Saved ${lines.length} custom block rules`));
     }
   };
 
@@ -2235,7 +2275,7 @@ function renderListsTab(container: HTMLElement): void {
   exportBtn.type = 'button';
   exportBtn.className = 'btn btn-outline-blue btn-sm';
   const exTxt = document.createElement('span');
-  exTxt.textContent = '导出 JSON 备份';
+  exTxt.textContent = tr('导出 JSON 备份', 'Export JSON backup');
   exportBtn.append(createIconElement('download', 13), exTxt);
   exportBtn.addEventListener('click', () => {
     const jsonStr = exportBackupJson();
@@ -2247,14 +2287,14 @@ function renderListsTab(container: HTMLElement): void {
     a.download = `x-comment-shield-backup-${dateStr}.json`;
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-    showShieldToast('黑白名单备份已导出下载');
+    showShieldToast(tr('黑白名单备份已导出下载', 'Backup of your lists downloaded'));
   });
 
   const importBtn = document.createElement('button');
   importBtn.type = 'button';
   importBtn.className = 'btn btn-sm';
   const imTxt = document.createElement('span');
-  imTxt.textContent = '导入 JSON 备份';
+  imTxt.textContent = tr('导入 JSON 备份', 'Import JSON backup');
   importBtn.append(createIconElement('upload', 13), imTxt);
 
   const fileInput = document.createElement('input');
@@ -2274,13 +2314,13 @@ function renderListsTab(container: HTMLElement): void {
       const res = await importBackupJson(text);
       bkStatus.style.display = 'flex';
       bkStatus.className = 'status-banner status-ok';
-      bkStatus.textContent = `导入成功：新增黑名单 ${res.blacklistAdded} 条，白名单 ${res.whitelistAdded} 条`;
+      bkStatus.textContent = tr(`导入成功：新增黑名单 ${res.blacklistAdded} 条，白名单 ${res.whitelistAdded} 条`, `Imported: ${res.blacklistAdded} blacklist and ${res.whitelistAdded} whitelist entries added`);
       panelCallbacks.onListsMutated?.();
       renderCurrentTabFn?.();
     } catch (err) {
       bkStatus.style.display = 'flex';
       bkStatus.className = 'status-banner status-err';
-      bkStatus.textContent = `导入失败：${err instanceof Error ? err.message : 'JSON 格式无效'}`;
+      bkStatus.textContent = tr(`导入失败：${err instanceof Error ? err.message : 'JSON 格式无效'}`, `Import failed: ${err instanceof Error ? err.message : 'invalid JSON'}`);
     } finally {
       fileInput.value = '';
     }
@@ -2289,7 +2329,7 @@ function renderListsTab(container: HTMLElement): void {
   bkRow.append(exportBtn, importBtn, fileInput);
   const bkTitle = document.createElement('div');
   bkTitle.className = 'card-title';
-  bkTitle.appendChild(createCardHeading('download', '本地备份导出与恢复'));
+  bkTitle.appendChild(createCardHeading('download', tr('本地备份导出与恢复', 'Local backup & restore')));
   bkTopRow.append(bkTitle, bkRow);
   backupCard.append(bkTopRow, bkStatus);
 
@@ -2304,19 +2344,19 @@ function renderListsTab(container: HTMLElement): void {
   blHeader.className = 'card-title';
   const blCountTag = document.createElement('span');
   blCountTag.className = 'tag';
-  blCountTag.textContent = `${blacklist.length} 条`;
-  blHeader.append(createCardHeading('ban', '本地永久黑名单'), blCountTag);
+  blCountTag.textContent = tr(`${blacklist.length} 条`, `${blacklist.length}`);
+  blHeader.append(createCardHeading('ban', tr('本地永久黑名单', 'Local permanent blacklist')), blCountTag);
 
   const addBlRow = document.createElement('div');
   addBlRow.className = 'input-group';
   const addBlInput = document.createElement('input');
   addBlInput.type = 'text';
-  addBlInput.placeholder = '手动添加 @用户名 或 UserID';
+  addBlInput.placeholder = tr('手动添加 @用户名 或 UserID', 'Add @handle or user ID');
   const addBlBtn = document.createElement('button');
   addBlBtn.type = 'button';
   addBlBtn.className = 'btn btn-primary btn-sm';
   const addBlTxt = document.createElement('span');
-  addBlTxt.textContent = '拉黑';
+  addBlTxt.textContent = tr('拉黑', 'Block');
   addBlBtn.append(createIconElement('plus', 13), addBlTxt);
 
   addBlBtn.addEventListener('click', async () => {
@@ -2341,7 +2381,7 @@ function renderListsTab(container: HTMLElement): void {
 
   const searchInput = document.createElement('input');
   searchInput.type = 'text';
-  searchInput.placeholder = '搜索黑名单 (@用户名、昵称、UserID 或原因)...';
+  searchInput.placeholder = tr('搜索黑名单 (@用户名、昵称、UserID 或原因)...', 'Search blacklist (@handle, name, user ID or reason)...');
   searchInput.value = blacklistSearchQuery;
 
   const blListBox = document.createElement('div');
@@ -2363,15 +2403,15 @@ function renderListsTab(container: HTMLElement): void {
     if (filtered.length === 0) {
       const empty = document.createElement('p');
       empty.className = 'card-desc';
-      empty.textContent = q ? '没有匹配的黑名单记录' : '暂无本地黑名单记录';
+      empty.textContent = q ? tr('没有匹配的黑名单记录', 'No matching blacklist entries') : tr('暂无本地黑名单记录', 'No local blacklist entries yet');
       blListBox.appendChild(empty);
       return;
     }
 
     const sourceLabelMap: Record<BlacklistEntry['source'], string> = {
-      auto: '自动拉黑',
-      manual: '手动拉黑',
-      cloud: '云端同步',
+      auto: tr('自动拉黑', 'Auto'),
+      manual: tr('手动拉黑', 'Manual'),
+      cloud: tr('云端同步', 'Cloud'),
     };
 
     for (const entry of filtered) {
@@ -2396,14 +2436,14 @@ function renderListsTab(container: HTMLElement): void {
 
       const secondary = document.createElement('div');
       secondary.className = 'list-secondary';
-      secondary.textContent = `ID: ${entry.userId} · 原因: ${entry.reason || '违规拦截'}`;
+      secondary.textContent = `ID: ${entry.userId} · ${tr('原因', 'Reason')}: ${trReason(entry.reason || '违规拦截')}`;
 
       meta.append(primary, secondary);
 
       const rmBtn = document.createElement('button');
       rmBtn.type = 'button';
       rmBtn.className = 'btn btn-danger';
-      rmBtn.textContent = '移除';
+      rmBtn.textContent = tr('移除', 'Remove');
       rmBtn.addEventListener('click', async () => {
         await removeBlacklist(entry.userId);
         panelCallbacks.onListsMutated?.();
@@ -2430,19 +2470,19 @@ function renderListsTab(container: HTMLElement): void {
   wlHeader.className = 'card-title';
   const wlCountTag = document.createElement('span');
   wlCountTag.className = 'tag';
-  wlCountTag.textContent = `${whitelist.length} 条`;
-  wlHeader.append(createCardHeading('check', '信任白名单'), wlCountTag);
+  wlCountTag.textContent = tr(`${whitelist.length} 条`, `${whitelist.length}`);
+  wlHeader.append(createCardHeading('check', tr('信任白名单', 'Trusted whitelist')), wlCountTag);
 
   const addWlRow = document.createElement('div');
   addWlRow.className = 'input-group';
   const addWlInput = document.createElement('input');
   addWlInput.type = 'text';
-  addWlInput.placeholder = '手动添加 @用户名 或 UserID';
+  addWlInput.placeholder = tr('手动添加 @用户名 或 UserID', 'Add @handle or user ID');
   const addWlBtn = document.createElement('button');
   addWlBtn.type = 'button';
   addWlBtn.className = 'btn btn-outline-blue btn-sm';
   const addWlTxt = document.createElement('span');
-  addWlTxt.textContent = '加白名单';
+  addWlTxt.textContent = tr('加白名单', 'Whitelist');
   addWlBtn.append(createIconElement('plus', 13), addWlTxt);
   addWlBtn.addEventListener('click', async () => {
     const raw = addWlInput.value.trim();
@@ -2462,7 +2502,7 @@ function renderListsTab(container: HTMLElement): void {
   if (whitelist.length === 0) {
     const empty = document.createElement('p');
     empty.className = 'card-desc';
-    empty.textContent = '暂无手动白名单记录（可在被遮罩推文右上角点击「误判放行」一键添加）';
+    empty.textContent = tr('暂无手动白名单记录（可在被遮罩推文右上角点击「误判放行」一键添加）', 'No whitelist entries yet (click "Not abuse · allow" on a masked reply to add one)');
     wlListBox.appendChild(empty);
   } else {
     for (const id of whitelist) {
@@ -2473,7 +2513,7 @@ function renderListsTab(container: HTMLElement): void {
       const rmBtn = document.createElement('button');
       rmBtn.type = 'button';
       rmBtn.className = 'btn btn-danger';
-      rmBtn.textContent = '移除';
+      rmBtn.textContent = tr('移除', 'Remove');
       rmBtn.addEventListener('click', async () => {
         await removeWhitelist(id);
         panelCallbacks.onListsMutated?.();
@@ -2498,10 +2538,10 @@ function renderCloudTab(container: HTMLElement): void {
   gistCard.className = 'card';
   const gHeader = document.createElement('div');
   gHeader.className = 'card-title';
-  gHeader.appendChild(createCardHeading('cloud', 'GitHub Gist 多设备双向同步'));
+  gHeader.appendChild(createCardHeading('cloud', tr('GitHub Gist 多设备双向同步', 'Sync across devices with GitHub Gist')));
   const gDesc = document.createElement('p');
   gDesc.className = 'card-desc';
-  gDesc.textContent = '通过私有 GitHub Gist 在多台电脑/浏览器间无损合并您的黑白名单：';
+  gDesc.textContent = tr('通过私有 GitHub Gist 在多台电脑/浏览器间无损合并您的黑白名单：', 'Merge your blacklist and whitelist across computers/browsers through a secret GitHub Gist:');
 
   const gistFieldsGrid = document.createElement('div');
   gistFieldsGrid.className = 'dual-editor-grid';
@@ -2509,12 +2549,12 @@ function renderCloudTab(container: HTMLElement): void {
   const tokenWrap = document.createElement('div');
   const tokenLabel = document.createElement('label');
   tokenLabel.className = 'field-label';
-  tokenLabel.textContent = 'GitHub Personal Access Token (gist 权限)';
+  tokenLabel.textContent = tr('GitHub Personal Access Token (gist 权限)', 'GitHub Personal Access Token (gist scope)');
 
   let draftToken = settings.gistToken;
   const tokenField = createPasswordWithEye(
     settings.gistToken,
-    'ghp_... 或 github_pat_...',
+    tr('ghp_... 或 github_pat_...', 'ghp_... or github_pat_...'),
     async (val) => {
       draftToken = val;
       await saveSettings({ gistToken: val });
@@ -2525,10 +2565,10 @@ function renderCloudTab(container: HTMLElement): void {
   const gistIdWrap = document.createElement('div');
   const gistIdLabel = document.createElement('label');
   gistIdLabel.className = 'field-label';
-  gistIdLabel.textContent = 'Gist ID (可选，首次同步自动回填)';
+  gistIdLabel.textContent = tr('Gist ID (可选，首次同步自动回填)', 'Gist ID (optional, filled in after the first sync)');
   const gistIdInput = document.createElement('input');
   gistIdInput.type = 'text';
-  gistIdInput.placeholder = '留空则自动创建私有 Gist';
+  gistIdInput.placeholder = tr('留空则自动创建私有 Gist', 'Leave empty to create a secret Gist automatically');
   gistIdInput.value = settings.gistId || '';
   gistIdInput.addEventListener('change', async () => {
     await saveSettings({ gistId: gistIdInput.value.trim() });
@@ -2548,7 +2588,7 @@ function renderCloudTab(container: HTMLElement): void {
   const setGistBtnState = (busy: boolean) => {
     syncGistBtn.replaceChildren();
     const txt = document.createElement('span');
-    txt.textContent = busy ? '正在双向同步...' : '立即双向同步';
+    txt.textContent = busy ? tr('正在双向同步...', 'Syncing...') : tr('立即双向同步', 'Sync now');
     syncGistBtn.append(createIconElement('refresh', 13), txt);
   };
   setGistBtnState(false);
@@ -2559,7 +2599,7 @@ function renderCloudTab(container: HTMLElement): void {
   getTokenLink.target = '_blank';
   getTokenLink.rel = 'noopener noreferrer';
   const tkTxt = document.createElement('span');
-  tkTxt.textContent = '创建 GitHub Gist Token';
+  tkTxt.textContent = tr('创建 GitHub Gist Token', 'Create a GitHub Gist token');
   getTokenLink.append(createIconElement('external', 13), tkTxt);
 
   const gistStatus = document.createElement('div');
@@ -2575,7 +2615,7 @@ function renderCloudTab(container: HTMLElement): void {
     if (!mergedSettings.gistToken) {
       gistStatus.style.display = 'flex';
       gistStatus.className = 'status-banner status-err';
-      gistStatus.textContent = '请先填写具有 gist 权限的 GitHub Token';
+      gistStatus.textContent = tr('请先填写具有 gist 权限的 GitHub Token', 'Enter a GitHub token with gist scope first');
       return;
     }
 
@@ -2583,7 +2623,7 @@ function renderCloudTab(container: HTMLElement): void {
     setGistBtnState(true);
     gistStatus.style.display = 'flex';
     gistStatus.className = 'status-banner status-info';
-    gistStatus.textContent = '正在与 GitHub Gist 合并黑白名单...';
+    gistStatus.textContent = tr('正在与 GitHub Gist 合并黑白名单...', 'Merging your lists with GitHub Gist...');
 
     try {
       const res = await syncWithGist(mergedSettings);
@@ -2592,11 +2632,11 @@ function renderCloudTab(container: HTMLElement): void {
         await saveSettings({ gistId: res.gistId });
       }
       gistStatus.className = 'status-banner status-ok';
-      gistStatus.textContent = `双向同步完成 · Gist ID: ${res.gistId} · 当前合并记录数: ${res.mergedCount}`;
+      gistStatus.textContent = tr(`双向同步完成 · Gist ID: ${res.gistId} · 当前合并记录数: ${res.mergedCount}`, `Sync complete · Gist ID: ${res.gistId} · merged entries: ${res.mergedCount}`);
       panelCallbacks.onListsMutated?.();
     } catch (err) {
       gistStatus.className = 'status-banner status-err';
-      gistStatus.textContent = `Gist 同步失败：${err instanceof Error ? err.message : String(err)}`;
+      gistStatus.textContent = tr(`Gist 同步失败：${err instanceof Error ? err.message : String(err)}`, `Gist sync failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       syncGistBtn.disabled = false;
       setGistBtnState(false);
@@ -2619,7 +2659,7 @@ function renderCloudTab(container: HTMLElement): void {
 
   const subNameInput = document.createElement('input');
   subNameInput.type = 'text';
-  subNameInput.placeholder = '订阅源备注名称 (例如：社区水军共享黑名单)';
+  subNameInput.placeholder = tr('订阅源备注名称 (例如：社区水军共享黑名单)', 'Subscription name (e.g. community troll blacklist)');
 
   const subUrlRow = document.createElement('div');
   subUrlRow.className = 'input-group';
@@ -2631,7 +2671,7 @@ function renderCloudTab(container: HTMLElement): void {
     const presetBtn = document.createElement('button');
     presetBtn.type = 'button';
     presetBtn.className = 'btn btn-outline-blue btn-sm';
-    presetBtn.textContent = '填入预设示例模板';
+    presetBtn.textContent = tr('填入预设示例模板', 'Fill in preset');
     presetBtn.title = tpl.name;
     presetBtn.addEventListener('click', () => {
       subNameInput.value = tpl.name;
@@ -2640,32 +2680,32 @@ function renderCloudTab(container: HTMLElement): void {
     presetRow.appendChild(presetBtn);
   }
 
-  subHeader.append(createCardHeading('list', '云端共享黑名单订阅 (URL)'), presetRow);
+  subHeader.append(createCardHeading('list', tr('云端共享黑名单订阅 (URL)', 'Shared blacklist subscriptions (URL)')), presetRow);
   const subDesc = document.createElement('p');
   subDesc.className = 'card-desc';
-  subDesc.textContent = '支持订阅社区维护的 .txt / .csv (每行一个 UserID 或 @handle) 与 .json Raw 链接：';
+  subDesc.textContent = tr('支持订阅社区维护的 .txt / .csv (每行一个 UserID 或 @handle) 与 .json Raw 链接：', 'Subscribe to raw .txt / .csv (one user ID or @handle per line) or .json links from maintainers you trust:');
 
   const addSubBtn = document.createElement('button');
   addSubBtn.type = 'button';
   addSubBtn.className = 'btn btn-outline-blue btn-sm';
   const addSubTxt = document.createElement('span');
-  addSubTxt.textContent = '添加订阅';
+  addSubTxt.textContent = tr('添加订阅', 'Add subscription');
   addSubBtn.append(createIconElement('plus', 13), addSubTxt);
 
   addSubBtn.addEventListener('click', async () => {
     const url = subUrlInput.value.trim();
     if (!/^https?:\/\//i.test(url)) {
-      showShieldToast('请输入以 http:// 或 https:// 开头的有效订阅链接');
+      showShieldToast(tr('请输入以 http:// 或 https:// 开头的有效订阅链接', 'Enter a valid link starting with http:// or https://'));
       return;
     }
     const curr = getSettings().subscriptions || [];
     if (curr.some((s) => s.url === url)) {
-      showShieldToast('该订阅 URL 已在列表中');
+      showShieldToast(tr('该订阅 URL 已在列表中', 'That subscription URL is already in the list'));
       return;
     }
     const newSub: SubscriptionSource = {
       url,
-      name: subNameInput.value.trim() || url.split('/').pop() || '共享黑名单订阅',
+      name: subNameInput.value.trim() || url.split('/').pop() || tr('共享黑名单订阅', 'Shared blacklist subscription'),
       enabled: true,
     };
     await saveSettings({ subscriptions: [...curr, newSub] });
@@ -2686,7 +2726,7 @@ function renderCloudTab(container: HTMLElement): void {
   if (subs.length === 0) {
     const empty = document.createElement('p');
     empty.className = 'card-desc';
-    empty.textContent = '暂未添加云端订阅源，可点击右上角「填入预设示例模板」或粘贴 GitHub Raw 黑名单链接';
+    empty.textContent = tr('暂未添加云端订阅源，可点击右上角「填入预设示例模板」或粘贴 GitHub Raw 黑名单链接', 'No subscriptions yet. Paste a raw blacklist link from a maintainer you trust.');
     subListBox.appendChild(empty);
   } else {
     subs.forEach((sub, idx) => {
@@ -2701,14 +2741,14 @@ function renderCloudTab(container: HTMLElement): void {
       nm.textContent = sub.name;
       const cntTag = document.createElement('span');
       cntTag.className = 'tag';
-      cntTag.textContent = `已同步 ${sub.count ?? 0} 个 ID`;
+      cntTag.textContent = tr(`已同步 ${sub.count ?? 0} 个 ID`, `${sub.count ?? 0} IDs synced`);
       primary.append(nm, cntTag);
 
       const sec = document.createElement('div');
       sec.className = 'list-secondary';
       const syncTime = sub.lastSyncedAt
-        ? `上次更新: ${new Date(sub.lastSyncedAt).toLocaleString('zh-CN')}`
-        : '尚未拉取';
+        ? tr(`上次更新: ${new Date(sub.lastSyncedAt).toLocaleString('zh-CN')}`, `Last updated: ${new Date(sub.lastSyncedAt).toLocaleString('en-US')}`)
+        : tr('尚未拉取', 'Not fetched yet');
       sec.textContent = `${sub.url} · ${syncTime}`;
       meta.append(primary, sec);
 
@@ -2729,7 +2769,7 @@ function renderCloudTab(container: HTMLElement): void {
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'btn btn-danger';
-      delBtn.textContent = '移除';
+      delBtn.textContent = tr('移除', 'Remove');
       delBtn.addEventListener('click', async () => {
         const list = getSettings().subscriptions.filter((_, i) => i !== idx);
         await saveSettings({ subscriptions: list });
@@ -2749,7 +2789,7 @@ function renderCloudTab(container: HTMLElement): void {
   const setSyncAllState = (busy: boolean) => {
     syncAllBtn.replaceChildren();
     const txt = document.createElement('span');
-    txt.textContent = busy ? '正在拉取订阅源...' : '更新全部订阅源';
+    txt.textContent = busy ? tr('正在拉取订阅源...', 'Fetching...') : tr('更新全部订阅源', 'Update all subscriptions');
     syncAllBtn.append(createIconElement('refresh', 13), txt);
   };
   setSyncAllState(false);
@@ -2762,7 +2802,7 @@ function renderCloudTab(container: HTMLElement): void {
     if (!current.subscriptions.some((s) => s.enabled)) {
       subStatus.style.display = 'flex';
       subStatus.className = 'status-banner status-err';
-      subStatus.textContent = '请先添加并启用至少一个订阅源 URL';
+      subStatus.textContent = tr('请先添加并启用至少一个订阅源 URL', 'Add and enable at least one subscription URL first');
       return;
     }
 
@@ -2770,18 +2810,18 @@ function renderCloudTab(container: HTMLElement): void {
     setSyncAllState(true);
     subStatus.style.display = 'flex';
     subStatus.className = 'status-banner status-info';
-    subStatus.textContent = '正在同步云端黑名单 ID...';
+    subStatus.textContent = tr('正在同步云端黑名单 ID...', 'Syncing cloud blacklist IDs...');
 
     try {
       const res = await syncAllSubscriptions(current);
       await saveSettings({ subscriptions: res.updatedSources });
       subStatus.className = 'status-banner status-ok';
-      subStatus.textContent = `更新完成 · 共加载 ${res.totalIds} 个云端黑名单账号 ID`;
+      subStatus.textContent = tr(`更新完成 · 共加载 ${res.totalIds} 个云端黑名单账号 ID`, `Updated · ${res.totalIds} cloud blacklist IDs loaded`);
       panelCallbacks.onListsMutated?.();
       renderCurrentTabFn?.();
     } catch (err) {
       subStatus.className = 'status-banner status-err';
-      subStatus.textContent = `订阅拉取失败：${err instanceof Error ? err.message : String(err)}`;
+      subStatus.textContent = tr(`订阅拉取失败：${err instanceof Error ? err.message : String(err)}`, `Subscription fetch failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       syncAllBtn.disabled = false;
       setSyncAllState(false);
@@ -2808,27 +2848,27 @@ function renderAdvancedTab(container: HTMLElement): void {
   }> = [
     {
       key: 'low',
-      label: '快速 · 默认',
-      badge: '快速 (默认)',
-      desc: '最适合日常快速查证：延迟最低、极少超时，同时支持 Google 搜索与多模态识图。',
+      label: tr('快速 · 默认', 'Fast · default'),
+      badge: tr('快速 (默认)', 'Fast (default)'),
+      desc: tr('最适合日常快速查证：延迟最低、极少超时，同时支持 Google 搜索与多模态识图。', 'Best for everyday checks: lowest latency, rarely times out, still uses Google Search and image analysis.'),
     },
     {
       key: 'medium',
-      label: '均衡',
-      badge: '均衡',
-      desc: '适度增加推理深度，适合多条线索或中长文本推文查证，耗时略高于快速模式。',
+      label: tr('均衡', 'Balanced'),
+      badge: tr('均衡', 'Balanced'),
+      desc: tr('适度增加推理深度，适合多条线索或中长文本推文查证，耗时略高于快速模式。', 'More reasoning for posts with several claims or longer text; a bit slower than Fast.'),
     },
     {
       key: 'high',
-      label: '深度',
-      badge: '深度',
-      desc: '完整推理链深度核查，适合复杂争议事件；单次耗时可能达 25~60 秒，建议搭配较长核查时间上限。',
+      label: tr('深度', 'Deep'),
+      badge: tr('深度', 'Deep'),
+      desc: tr('完整推理链深度核查，适合复杂争议事件；单次耗时可能达 25~60 秒，建议搭配较长核查时间上限。', 'Full reasoning for complex, disputed events; can take 25–60 s, so pair it with a longer time limit.'),
     },
     {
       key: 'xhigh',
-      label: '极深',
-      badge: '极深',
-      desc: '极限多步推理深度，耗时与 Token 消耗最高，建议仅在疑难复杂谣言溯源时临时开启。',
+      label: tr('极深', 'Maximum'),
+      badge: tr('极深', 'Maximum'),
+      desc: tr('极限多步推理深度，耗时与 Token 消耗最高，建议仅在疑难复杂谣言溯源时临时开启。', 'Maximum multi-step reasoning with the highest time and token cost; use it only for hard-to-trace rumors.'),
     },
   ];
 
@@ -2839,7 +2879,7 @@ function renderAdvancedTab(container: HTMLElement): void {
   const currentThOpt =
     thinkingOptions.find((o) => o.key === settings.factCheckThinkingLevel) ?? thinkingOptions[0];
   thTag.textContent = currentThOpt.badge;
-  thHeader.append(createCardHeading('cpu', '事实核查推理强度'), thTag);
+  thHeader.append(createCardHeading('cpu', tr('事实核查推理强度', 'Fact-check reasoning effort')), thTag);
 
   const thHint = document.createElement('p');
   thHint.className = 'card-desc';
@@ -2853,7 +2893,7 @@ function renderAdvancedTab(container: HTMLElement): void {
       thTag.textContent = matched.badge;
       thHint.textContent = matched.desc;
       await saveSettings({ factCheckThinkingLevel: nextLevel });
-      showShieldToast(`推理强度已切换为：${matched.badge}`);
+      showShieldToast(tr(`推理强度已切换为：${matched.badge}`, `Reasoning effort set to: ${matched.badge}`));
     },
     'thinking'
   );
@@ -2868,32 +2908,32 @@ function renderAdvancedTab(container: HTMLElement): void {
   toHeader.className = 'card-title';
   const toTag = document.createElement('span');
   toTag.className = 'tag';
-  toTag.textContent = `${settings.factCheckTimeoutSec} 秒`;
-  toHeader.append(createCardHeading('clock', '核查时间上限与容错'), toTag);
+  toTag.textContent = tr(`${settings.factCheckTimeoutSec} 秒`, `${settings.factCheckTimeoutSec} s`);
+  toHeader.append(createCardHeading('clock', tr('核查时间上限与容错', 'Time limit & retries')), toTag);
 
   const toPresets: Array<{ key: number; label: string }> = [
-    { key: 30, label: '30 秒' },
-    { key: 45, label: '45 秒' },
-    { key: 60, label: '60 秒' },
-    { key: 90, label: '90 秒 · 默认' },
-    { key: 120, label: '120 秒' },
-    { key: 180, label: '180 秒' },
+    { key: 30, label: tr('30 秒', '30 s') },
+    { key: 45, label: tr('45 秒', '45 s') },
+    { key: 60, label: tr('60 秒', '60 s') },
+    { key: 90, label: tr('90 秒 · 默认', '90 s · default') },
+    { key: 120, label: tr('120 秒', '120 s') },
+    { key: 180, label: tr('180 秒', '180 s') },
   ];
 
   const toCapsule = createGlidingCapsule<number>(
     toPresets,
     settings.factCheckTimeoutSec,
     async (sec) => {
-      toTag.textContent = `${sec} 秒`;
+      toTag.textContent = tr(`${sec} 秒`, `${sec} s`);
       await saveSettings({ factCheckTimeoutSec: sec });
-      showShieldToast(`核查时间上限已设为 ${sec} 秒`);
+      showShieldToast(tr(`核查时间上限已设为 ${sec} 秒`, `Fact-check time limit set to ${sec} s`));
     },
     'timeout'
   );
 
   const toDesc = document.createElement('p');
   toDesc.className = 'card-desc';
-  toDesc.textContent = '单次核查最长等待时间（可点击或横向拖动胶囊切换）；平时返回很快时不会多等。';
+  toDesc.textContent = tr('单次核查最长等待时间（可点击或横向拖动胶囊切换）；平时返回很快时不会多等。', 'Longest wait for one fact check (click or drag to change). Fast answers never wait longer.');
 
   const divider = document.createElement('div');
   divider.className = 'divider';
@@ -2903,15 +2943,15 @@ function renderAdvancedTab(container: HTMLElement): void {
   const retryLbl = document.createElement('div');
   retryLbl.className = 'row-label';
   const rSt = document.createElement('strong');
-  rSt.textContent = '瞬时网络波动自动重试 (默认开启)';
+  rSt.textContent = tr('瞬时网络波动自动重试 (默认开启)', 'Retry once on brief network errors (on by default)');
   const rSp = document.createElement('span');
-  rSp.textContent = '25 秒内若遇短暂断流或服务繁忙 (502/503/504)，自动间隔 0.6 秒重连 1 次';
+  rSp.textContent = tr('25 秒内若遇短暂断流或服务繁忙 (502/503/504)，自动间隔 0.6 秒重连 1 次', 'If a brief disconnect or busy error (502/503/504) happens within 25 s, retry once after 0.6 s');
   retryLbl.append(rSt, rSp);
   retryRow.append(
     retryLbl,
     createSwitch(settings.factCheckAutoRetry, async (v) => {
       await saveSettings({ factCheckAutoRetry: v });
-      showShieldToast(v ? '已开启核查自动重试' : '已关闭核查自动重试');
+      showShieldToast(v ? tr('已开启核查自动重试', 'Auto-retry on') : tr('已关闭核查自动重试', 'Auto-retry off'));
     })
   );
 
@@ -2926,9 +2966,9 @@ function renderAdvancedTab(container: HTMLElement): void {
   const imgMasterLbl = document.createElement('div');
   imgMasterLbl.className = 'row-label';
   const imSt = document.createElement('strong');
-  imSt.textContent = '启用推文配图多模态核查 (默认开启)';
+  imSt.textContent = tr('启用推文配图多模态核查 (默认开启)', 'Include images in fact checks (on by default)');
   const imSp = document.createElement('span');
-  imSp.textContent = '自动抓取配图送入模型识破旧图新编与 PS 伪造；关闭后仅核查文字，速度极快';
+  imSp.textContent = tr('自动抓取配图送入模型识破旧图新编与 PS 伪造；关闭后仅核查文字，速度极快', 'Sends post images to the model to catch recycled or edited photos; turn off for fast text-only checks');
   imgMasterLbl.append(imSt, imSp);
 
   const imgSubControls = document.createElement('div');
@@ -2946,7 +2986,7 @@ function renderAdvancedTab(container: HTMLElement): void {
     createSwitch(settings.factCheckIncludeImages, async (v) => {
       imgSubControls.classList.toggle('controls-disabled', !v);
       await saveSettings({ factCheckIncludeImages: v });
-      showShieldToast(v ? '已开启推文配图多模态核查' : '已切换为仅核查推文文字');
+      showShieldToast(v ? tr('已开启推文配图多模态核查', 'Image checks on') : tr('已切换为仅核查推文文字', 'Checking text only'));
     })
   );
 
@@ -2958,21 +2998,21 @@ function renderAdvancedTab(container: HTMLElement): void {
   }> = [
     {
       key: 'low',
-      label: '省流极速 (小图)',
-      badge: '省流小图',
-      desc: '拉取 X 小图 (680px) 并以低视觉分辨率识图：传图最快、极难超时，适合看大场景。',
+      label: tr('省流极速 (小图)', 'Data saver (small)'),
+      badge: tr('省流小图', 'Small images'),
+      desc: tr('拉取 X 小图 (680px) 并以低视觉分辨率识图：传图最快、极难超时，适合看大场景。', 'Fetches small X images (680px) at low resolution: fastest, rarely times out, good for overall scenes.'),
     },
     {
       key: 'medium',
-      label: '标准均衡 · 默认',
-      badge: '标准均衡',
-      desc: '拉取 X 中图 (1200px) 并以中等分辨率识图：清晰度足以识别水印/日期，速度与准确率最佳平衡。',
+      label: tr('标准均衡 · 默认', 'Balanced · default'),
+      badge: tr('标准均衡', 'Balanced'),
+      desc: tr('拉取 X 中图 (1200px) 并以中等分辨率识图：清晰度足以识别水印/日期，速度与准确率最佳平衡。', 'Fetches medium X images (1200px) at medium resolution: sharp enough for watermarks and dates, best balance of speed and accuracy.'),
     },
     {
       key: 'high',
-      label: '高清大图 (细节)',
-      badge: '高清大图',
-      desc: '拉取 X 高清大图 (2048px) 并以高视觉分辨率识图：适合看清密集截图文字，但耗时略高。',
+      label: tr('高清大图 (细节)', 'High detail (large)'),
+      badge: tr('高清大图', 'Large images'),
+      desc: tr('拉取 X 高清大图 (2048px) 并以高视觉分辨率识图：适合看清密集截图文字，但耗时略高。', 'Fetches large X images (2048px) at high resolution: good for dense screenshot text, but slower.'),
     },
   ];
 
@@ -2981,7 +3021,7 @@ function renderAdvancedTab(container: HTMLElement): void {
   const iqLabel = document.createElement('span');
   iqLabel.className = 'field-label';
   iqLabel.style.marginBottom = '0';
-  iqLabel.textContent = '配图拉取与识图质量';
+  iqLabel.textContent = tr('配图拉取与识图质量', 'Image quality');
 
   const currIq =
     imgQualityOptions.find((o) => o.key === settings.factCheckImageQuality) ?? imgQualityOptions[1];
@@ -3002,7 +3042,7 @@ function renderAdvancedTab(container: HTMLElement): void {
       iqTag.textContent = matched.badge;
       iqHint.textContent = matched.desc;
       await saveSettings({ factCheckImageQuality: quality });
-      showShieldToast(`配图质量已设为：${matched.label}`);
+      showShieldToast(tr(`配图质量已设为：${matched.label}`, `Image quality set to: ${matched.label}`));
     },
     'image-quality'
   );
@@ -3013,28 +3053,28 @@ function renderAdvancedTab(container: HTMLElement): void {
   const imgToLabel = document.createElement('span');
   imgToLabel.className = 'field-label';
   imgToLabel.style.marginBottom = '0';
-  imgToLabel.textContent = '单张配图拉取时间上限（超时自动跳过图片继续核查文字）';
+  imgToLabel.textContent = tr('单张配图拉取时间上限（超时自动跳过图片继续核查文字）', 'Time limit per image (on timeout the image is skipped and the text is still checked)');
 
   const imgToTag = document.createElement('span');
   imgToTag.className = 'tag';
-  imgToTag.textContent = `${settings.factCheckImageTimeoutSec} 秒`;
+  imgToTag.textContent = tr(`${settings.factCheckImageTimeoutSec} 秒`, `${settings.factCheckImageTimeoutSec} s`);
   imgToHeader.append(imgToLabel, imgToTag);
 
   const imgToPresets: Array<{ key: number; label: string }> = [
-    { key: 4, label: '4 秒' },
-    { key: 8, label: '8 秒 · 默认' },
-    { key: 12, label: '12 秒' },
-    { key: 20, label: '20 秒' },
-    { key: 30, label: '30 秒' },
+    { key: 4, label: tr('4 秒', '4 s') },
+    { key: 8, label: tr('8 秒 · 默认', '8 s · default') },
+    { key: 12, label: tr('12 秒', '12 s') },
+    { key: 20, label: tr('20 秒', '20 s') },
+    { key: 30, label: tr('30 秒', '30 s') },
   ];
 
   const imgToCapsule = createGlidingCapsule<number>(
     imgToPresets,
     settings.factCheckImageTimeoutSec,
     async (sec) => {
-      imgToTag.textContent = `${sec} 秒`;
+      imgToTag.textContent = tr(`${sec} 秒`, `${sec} s`);
       await saveSettings({ factCheckImageTimeoutSec: sec });
-      showShieldToast(`配图拉取上限已设为 ${sec} 秒`);
+      showShieldToast(tr(`配图拉取上限已设为 ${sec} 秒`, `Image time limit set to ${sec} s`));
     },
     'image-timeout'
   );
@@ -3050,16 +3090,16 @@ function renderAdvancedTab(container: HTMLElement): void {
   const resetLbl = document.createElement('div');
   resetLbl.className = 'row-label';
   const rsTitle = document.createElement('strong');
-  rsTitle.textContent = '推荐默认参数方案';
+  rsTitle.textContent = tr('推荐默认参数方案', 'Recommended defaults');
   const rsDesc = document.createElement('span');
-  rsDesc.textContent = '快速推理 (low) · 90 秒总上限 · 开启配图 (标准均衡 / 8 秒上限) · 开启自动重试';
+  rsDesc.textContent = tr('快速推理 (low) · 90 秒总上限 · 开启配图 (标准均衡 / 8 秒上限) · 开启自动重试', 'Fast reasoning (low) · 90 s limit · images on (balanced / 8 s limit) · auto-retry on');
   resetLbl.append(rsTitle, rsDesc);
 
   const resetBtn = document.createElement('button');
   resetBtn.type = 'button';
   resetBtn.className = 'btn btn-outline-blue btn-sm';
   const rsBtnTxt = document.createElement('span');
-  rsBtnTxt.textContent = '恢复默认设置';
+  rsBtnTxt.textContent = tr('恢复默认设置', 'Restore defaults');
   resetBtn.append(createIconElement('refresh', 13), rsBtnTxt);
   resetBtn.addEventListener('click', async () => {
     await saveSettings({
@@ -3071,7 +3111,7 @@ function renderAdvancedTab(container: HTMLElement): void {
       factCheckAutoRetry: true,
     });
     renderCurrentTabFn?.();
-    showShieldToast('已恢复高级设置默认推荐配置');
+    showShieldToast(tr('已恢复高级设置默认推荐配置', 'Advanced settings restored to the recommended defaults'));
   });
 
   resetRow.append(resetLbl, resetBtn);
@@ -3099,10 +3139,10 @@ function renderStatsTab(container: HTMLElement): void {
   grid.className = 'stats-grid';
 
   const metrics: Array<{ label: string; value: string; tone?: 'green' | 'accent' }> = [
-    { label: '本地漏斗免费拦截 (0 Token)', value: String(localBlocked), tone: 'green' },
-    { label: 'AI 语义精准拦截', value: String(aiBlocked), tone: 'accent' },
-    { label: 'AI 累计评估评论', value: String(aiEvaluated) },
-    { label: '手动事实核查次数', value: String(factChecked), tone: 'accent' },
+    { label: tr('本地漏斗免费拦截 (0 Token)', 'Masked locally (no AI cost)'), value: String(localBlocked), tone: 'green' },
+    { label: tr('AI 语义精准拦截', 'Masked by AI'), value: String(aiBlocked), tone: 'accent' },
+    { label: tr('AI 累计评估评论', 'Replies checked by AI'), value: String(aiEvaluated) },
+    { label: tr('手动事实核查次数', 'Fact checks run'), value: String(factChecked), tone: 'accent' },
   ];
 
   for (const m of metrics) {
@@ -3136,14 +3176,14 @@ function renderStatsTab(container: HTMLElement): void {
   svHeader.className = 'row-between';
   const svTitle = document.createElement('div');
   svTitle.className = 'card-title';
-  svTitle.appendChild(createCardHeading('chart', '多级漏斗与批量合并节流效率'));
+  svTitle.appendChild(createCardHeading('chart', tr('多级漏斗与批量合并节流效率', 'Filter funnel & batching efficiency')));
   const svPct = document.createElement('span');
   svPct.style.fontFamily = 'var(--dg-mono)';
   svPct.style.fontVariantNumeric = 'tabular-nums';
   svPct.style.fontSize = '15px';
   svPct.style.fontWeight = '700';
   svPct.style.color = '#10b981';
-  svPct.textContent = `已节省约 ${savedPct}% 请求`;
+  svPct.textContent = tr(`已节省约 ${savedPct}% 请求`, `~${savedPct}% of requests saved`);
   svHeader.append(svTitle, svPct);
 
   const track = document.createElement('div');
@@ -3156,7 +3196,7 @@ function renderStatsTab(container: HTMLElement): void {
   const svDesc = document.createElement('p');
   svDesc.className = 'card-desc';
   svDesc.textContent =
-    '通过「黑白名单 O(1) 缓存 → 本地词库与无害短评秒放 → 视口 IntersectionObserver 懒加载 → Gemini Decision 1 批量 0 输出 Token 评估」五层架构，屏幕外未浏览评论消耗为 0。';
+    tr('通过「黑白名单 O(1) 缓存 → 本地词库与无害短评秒放 → 视口 IntersectionObserver 懒加载 → Gemini Decision 1 批量 0 输出 Token 评估」五层架构，屏幕外未浏览评论消耗为 0。', 'Five layers (list cache → local rules and harmless-reply bypass → viewport lazy loading → batched Gemini Decision 1 with no output tokens) mean replies you never scroll to cost nothing.');
 
   savingCard.append(svHeader, track, svDesc);
   container.append(grid, savingCard);
@@ -3197,7 +3237,7 @@ export function initSettingsPanel(callbacks: SettingsPanelCallbacks = {}): void 
   fab.className = 'floating-fab';
   fab.setAttribute('data-minimized', 'false');
   fab.setAttribute('data-theme', detectXTheme());
-  fab.title = '打开 X Comment Shield 净化设置 (可拖动位置)';
+  fab.title = tr('打开 X Comment Shield 净化设置 (可拖动位置)', 'Open X Comment Shield settings (drag to move)');
   fabRef = fab;
 
   const fabDot = document.createElement('span');
@@ -3209,7 +3249,7 @@ export function initSettingsPanel(callbacks: SettingsPanelCallbacks = {}): void 
 
   const fabText = document.createElement('span');
   fabText.className = 'fab-text';
-  fabText.textContent = '净化';
+  fabText.textContent = tr('净化', 'Shield');
 
   const fabCount = document.createElement('span');
   fabCount.className = 'fab-count';
@@ -3218,7 +3258,7 @@ export function initSettingsPanel(callbacks: SettingsPanelCallbacks = {}): void 
   const fabMinBtn = document.createElement('button');
   fabMinBtn.type = 'button';
   fabMinBtn.className = 'fab-min-btn';
-  fabMinBtn.title = '最小化/展开悬浮徽标';
+  fabMinBtn.title = tr('最小化/展开悬浮徽标', 'Minimize / expand the floating badge');
   const setMinBtnIcon = (min: boolean) => {
     fabMinBtn.replaceChildren(createIconElement(min ? 'plus' : 'minus', 11));
   };
@@ -3327,7 +3367,7 @@ export function initSettingsPanel(callbacks: SettingsPanelCallbacks = {}): void 
   brandName.textContent = 'X Comment Shield';
   const brandSub = document.createElement('div');
   brandSub.className = 'brand-eyebrow';
-  brandSub.textContent = 'OPTICAL FILTER & FACT ENGINE · 智能评论净化与联网核查';
+  brandSub.textContent = tr('OPTICAL FILTER & FACT ENGINE · 智能评论净化与联网核查', 'OPTICAL FILTER & FACT ENGINE · Comment filtering & fact checks');
   brandTextWrap.append(brandName, brandSub);
   brand.append(emblem, brandTextWrap);
 
@@ -3347,11 +3387,37 @@ export function initSettingsPanel(callbacks: SettingsPanelCallbacks = {}): void 
   closeBtn.type = 'button';
   closeBtn.className = 'close-btn';
   closeBtn.appendChild(createIconElement('close', 15));
-  closeBtn.title = '关闭设置面板';
-  closeBtn.setAttribute('aria-label', '关闭设置面板');
+  closeBtn.title = tr('关闭设置面板', 'Close settings');
+  closeBtn.setAttribute('aria-label', tr('关闭设置面板', 'Close settings'));
   closeBtn.addEventListener('click', () => closeSettingsPanel());
 
-  headerRight.append(statusPill, closeBtn);
+  const langSelect = document.createElement('select');
+  langSelect.className = 'lang-select';
+  langSelect.title = '界面语言 / Language';
+  langSelect.setAttribute('aria-label', '界面语言 / Language');
+  for (const opt of [
+    { value: 'zh', label: '中文' },
+    { value: 'en', label: 'English' },
+  ] as Array<{ value: UiLanguage; label: string }>) {
+    const o = document.createElement('option');
+    o.value = opt.value;
+    o.textContent = opt.label;
+    langSelect.appendChild(o);
+  }
+  langSelect.value = getSettings().uiLanguage;
+  langSelect.addEventListener('change', async () => {
+    const val: UiLanguage = langSelect.value === 'en' ? 'en' : 'zh';
+    if (val === getSettings().uiLanguage) return;
+    await saveSettings({ uiLanguage: val });
+    // Rebuild after the change event finishes, since it replaces this <select>.
+    setTimeout(() => {
+      rebuildSettingsPanel();
+      ensureSidebarTrigger();
+      showShieldToast(tr('界面语言已切换为中文', 'Interface language set to English'));
+    }, 0);
+  });
+
+  headerRight.append(langSelect, statusPill, closeBtn);
   header.append(brand, headerRight);
 
   // Two-Column Master-Detail Workspace (Vertical Navigation Rail + Content Stage)
@@ -3360,7 +3426,7 @@ export function initSettingsPanel(callbacks: SettingsPanelCallbacks = {}): void 
 
   const navRail = document.createElement('nav');
   navRail.className = 'nav-rail';
-  navRail.setAttribute('aria-label', '设置导航');
+  navRail.setAttribute('aria-label', tr('设置导航', 'Settings navigation'));
 
   const railLabel = document.createElement('div');
   railLabel.className = 'rail-section-label';
@@ -3368,12 +3434,12 @@ export function initSettingsPanel(callbacks: SettingsPanelCallbacks = {}): void 
   navRail.appendChild(railLabel);
 
   const tabs: Array<{ key: TabKey; icon: IconName; label: string }> = [
-    { key: 'api', icon: 'bolt', label: '快速配置' },
-    { key: 'rules', icon: 'sliders', label: '过滤规则' },
-    { key: 'lists', icon: 'list', label: '黑白名单' },
-    { key: 'cloud', icon: 'cloud', label: '云端同步' },
-    { key: 'advanced', icon: 'cpu', label: '高级设置' },
-    { key: 'stats', icon: 'chart', label: '数据看板' },
+    { key: 'api', icon: 'bolt', label: tr('快速配置', 'Quick setup') },
+    { key: 'rules', icon: 'sliders', label: tr('过滤规则', 'Filter rules') },
+    { key: 'lists', icon: 'list', label: tr('黑白名单', 'Lists') },
+    { key: 'cloud', icon: 'cloud', label: tr('云端同步', 'Cloud sync') },
+    { key: 'advanced', icon: 'cpu', label: tr('高级设置', 'Advanced') },
+    { key: 'stats', icon: 'chart', label: tr('数据看板', 'Stats') },
   ];
 
   const body = document.createElement('div');
@@ -3417,7 +3483,41 @@ export function initSettingsPanel(callbacks: SettingsPanelCallbacks = {}): void 
 
   refreshFloatingBadgeStats();
 
-  onSettingsChanged(() => {
-    refreshFloatingBadgeStats();
-  });
+  if (!settingsListenerBound) {
+    settingsListenerBound = true;
+    onSettingsChanged(() => {
+      refreshFloatingBadgeStats();
+    });
+  }
+}
+
+/**
+ * Re-creates the panel so every label picks up the current interface language.
+ * Keeps the floating badge position/minimized state and the open tab.
+ */
+function rebuildSettingsPanel(): void {
+  if (typeof document === 'undefined') return;
+  const wasOpen = modalBackdropRef?.getAttribute('data-open') === 'true';
+  const fabStyle = fabRef?.style.cssText ?? '';
+  const fabMinimized = fabRef?.getAttribute('data-minimized') ?? 'false';
+
+  document.getElementById(HOST_ID)?.remove();
+  shadowRootRef = null;
+  modalBackdropRef = null;
+  modalShellRef = null;
+  fabRef = null;
+  fabDotRef = null;
+  floatingCountRef = null;
+  headerStatusDotRef = null;
+  headerStatusTextRef = null;
+  renderCurrentTabFn = null;
+
+  initSettingsPanel(panelCallbacks);
+  if (fabRef) {
+    (fabRef as HTMLElement).style.cssText = fabStyle;
+    (fabRef as HTMLElement).setAttribute('data-minimized', fabMinimized);
+  }
+  if (wasOpen) {
+    openSettingsPanel(activeTab);
+  }
 }
