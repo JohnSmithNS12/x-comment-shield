@@ -134,6 +134,12 @@ function mergeTweets(existing: CapturedTweet, incoming: CapturedTweet): Captured
   const communityNote = incoming.communityNote ?? existing.communityNote;
   if (communityNote !== undefined) merged.communityNote = communityNote;
 
+  const linkUrls = Array.from(new Set([...(existing.linkUrls ?? []), ...(incoming.linkUrls ?? [])]));
+  if (linkUrls.length > 0) merged.linkUrls = linkUrls;
+
+  // Once X has marked a post as an ad, keep that mark even if it later arrives without it.
+  if (existing.isPromoted || incoming.isPromoted) merged.isPromoted = true;
+
   return merged;
 }
 
@@ -398,6 +404,37 @@ function extractQuotedText(tweetNode: UnknownRecord): string | undefined {
   return text.length > 0 ? text : undefined;
 }
 
+const CARD_LINK_KEYS = new Set(['vanity_url', 'website_url', 'domain']);
+
+function extractLinkUrls(tweetNode: UnknownRecord, legacy: UnknownRecord | undefined): string[] {
+  const urls = new Set<string>();
+  const entities = isRecord(legacy?.entities) ? legacy.entities : undefined;
+  if (entities && Array.isArray(entities.urls)) {
+    for (const item of entities.urls) {
+      if (!isRecord(item)) continue;
+      const expanded = asNonEmptyString(item.expanded_url);
+      if (expanded) urls.add(expanded);
+    }
+  }
+  const card = isRecord(tweetNode.card) ? tweetNode.card : undefined;
+  const cardLegacy = isRecord(card?.legacy) ? card.legacy : undefined;
+  if (cardLegacy && Array.isArray(cardLegacy.binding_values)) {
+    for (const binding of cardLegacy.binding_values) {
+      if (!isRecord(binding) || typeof binding.key !== 'string' || !CARD_LINK_KEYS.has(binding.key)) continue;
+      const value = isRecord(binding.value) ? asNonEmptyString(binding.value.string_value) : undefined;
+      if (value) urls.add(value);
+    }
+  }
+  return Array.from(urls);
+}
+
+/** Returns the tweet id of a timeline item that X marked as an ad (it carries promotedMetadata). */
+function promotedTweetIdFromItem(node: UnknownRecord): string | undefined {
+  if (!isRecord(node.promotedMetadata) || !isRecord(node.tweet_results)) return undefined;
+  const unwrapped = unwrapTweetResultNode(node.tweet_results.result);
+  return unwrapped ? asNonEmptyString(unwrapped.tweetNode.rest_id) : undefined;
+}
+
 function parseGraphqlTweetNode(
   tweetNode: UnknownRecord,
   wrapper?: UnknownRecord,
@@ -437,6 +474,9 @@ function parseGraphqlTweetNode(
 
   const communityNote = extractCommunityNote(tweetNode, wrapper);
   if (communityNote !== undefined) captured.communityNote = communityNote;
+
+  const linkUrls = extractLinkUrls(tweetNode, legacy);
+  if (linkUrls.length > 0) captured.linkUrls = linkUrls;
 
   return captured;
 }
@@ -522,6 +562,7 @@ export function extractTweetsFromPayload(payload: unknown): CapturedTweet[] {
 
   const visited = new WeakSet<object>();
   const collected = new Map<string, CapturedTweet>();
+  const promotedIds = new Set<string>();
 
   if (isRecord(payload)) {
     extractRestV2GlobalObjects(payload, collected);
@@ -538,6 +579,9 @@ export function extractTweetsFromPayload(payload: unknown): CapturedTweet[] {
       }
       return;
     }
+
+    const promotedId = promotedTweetIdFromItem(node as UnknownRecord);
+    if (promotedId) promotedIds.add(promotedId);
 
     const unwrapped = unwrapTweetResultNode(node);
     if (unwrapped) {
@@ -576,6 +620,11 @@ export function extractTweetsFromPayload(payload: unknown): CapturedTweet[] {
   };
 
   walk(payload, 0);
+
+  for (const id of promotedIds) {
+    const tweet = collected.get(id);
+    if (tweet) tweet.isPromoted = true;
+  }
 
   const tweets: CapturedTweet[] = [];
   for (const tweet of collected.values()) {

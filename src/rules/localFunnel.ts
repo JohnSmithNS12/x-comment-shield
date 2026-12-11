@@ -1,5 +1,6 @@
 import { getCachedDecision, isBlacklisted, isWhitelisted } from '../storage/db';
 import type { CapturedTweet, FilterDecision, ShieldSettings } from '../types';
+import { detectElonAd } from './elonAds';
 
 const HARMLESS_SHORT_REACTIONS = new Set([
   '哈哈',
@@ -282,6 +283,20 @@ export function runLocalFunnel(
       reasonLabel: '白名单放行',
       confidence: 1,
       source: 'whitelist',
+      evaluatedAt: now,
+    };
+  }
+
+  // Layer 0b: Elon Ads (X-marked ads for Starlink / X Premium / X Money / Tesla / Grok).
+  // Checked before the "followed account" pass: an ad is still an ad when you follow the advertiser.
+  if (settings.categories.elon_ads && detectElonAd(tweet)) {
+    return {
+      tweetId: tweet.tweetId,
+      blocked: true,
+      category: 'elon_ad',
+      reasonLabel: '马一龙广告拦截',
+      confidence: 1,
+      source: 'local_rule',
       evaluatedAt: now,
     };
   }

@@ -2125,6 +2125,15 @@ function renderRulesTab(container: HTMLElement): void {
       },
     },
     {
+      title: tr('马一龙广告', 'Elon Ads'),
+      desc: tr('屏蔽带「广告」标记的 Starlink、X Premium、X Money、Tesla、Grok 推广帖（本地 0 延迟，不用 AI）', 'Masks posts marked "Ad" for Starlink, X Premium, X Money, Tesla and Grok (local, instant, no AI)'),
+      checked: settings.categories.elon_ads,
+      onToggle: async (v) => {
+        await saveSettings({ categories: { ...getSettings().categories, elon_ads: v } });
+        showShieldToast(v ? tr('已开启：屏蔽马一龙广告', 'On: mask Elon Ads') : tr('已关闭：屏蔽马一龙广告', 'Off: mask Elon Ads'));
+      },
+    },
+    {
       title: tr('屏蔽 ID / 昵称含中国国旗 🇨🇳', 'Mask accounts with 🇨🇳 in name or handle'),
       desc: tr('本地 0 延迟拦截（已关注与白名单除外）', 'Local, instant (followed and whitelisted accounts excepted)'),
       checked: settings.blockChinaFlagInId,

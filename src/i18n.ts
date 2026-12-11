@@ -46,6 +46,7 @@ const REASON_EN: Record<string, string> = {
   '命中关键词白名单放行': 'Matched whitelist keyword (allowed)',
   'ID 含中国国旗拦截': 'Blocked: 🇨🇳 in name or handle',
   '命中自定义屏蔽词': 'Matched custom block word',
+  '马一龙广告拦截': 'Blocked: Elon Ad',
   '高危网评/水军号拦截': 'Blocked: high-risk troll account',
   '高危垃圾引流机器人': 'Blocked: high-risk spam bot',
   '短评无害放行': 'Harmless short reply (allowed)',

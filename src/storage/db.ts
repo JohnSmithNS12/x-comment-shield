@@ -23,6 +23,7 @@ export const DEFAULT_SETTINGS: ShieldSettings = {
     propaganda_troll: true,
     ai_slop: true,
     custom_keyword: true,
+    elon_ads: true,
   },
   autoWhitelistFollowing: true,
   // Off by default: AI false positives would otherwise become silent permanent blocks.
@@ -161,6 +162,10 @@ function mergeWithDefaultSettings(raw: Partial<ShieldSettings> | null | undefine
         typeof raw.categories?.custom_keyword === 'boolean'
           ? raw.categories.custom_keyword
           : DEFAULT_SETTINGS.categories.custom_keyword,
+      elon_ads:
+        typeof raw.categories?.elon_ads === 'boolean'
+          ? raw.categories.elon_ads
+          : DEFAULT_SETTINGS.categories.elon_ads,
     },
     autoWhitelistFollowing:
       typeof raw.autoWhitelistFollowing === 'boolean'

@@ -90,6 +90,7 @@ describe('Storage Layer (db.ts)', () => {
       propaganda_troll: true,
       ai_slop: true,
       custom_keyword: true,
+      elon_ads: true,
     });
 
     const received: ShieldSettings[] = [];

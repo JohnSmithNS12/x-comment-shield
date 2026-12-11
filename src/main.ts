@@ -295,6 +295,8 @@ function processArticle(article: HTMLElement): void {
   if (!hasConfiguredApiKey(settings)) {
     viewportObserver?.unobserve(article);
     setPendingBadge(article, false);
+    // No local rule matches any more (e.g. a category was just switched off) and AI is unavailable
+    clearGlassMask(article);
     return;
   }
 

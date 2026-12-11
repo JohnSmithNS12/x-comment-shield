@@ -32,6 +32,7 @@ function createSettings(overrides: Partial<ShieldSettings> = {}): ShieldSettings
       propaganda_troll: true,
       ai_slop: true,
       custom_keyword: true,
+      elon_ads: true,
     },
     autoWhitelistFollowing: true,
     autoBlacklistStrikes: 2,
@@ -268,6 +269,7 @@ describe('AI Engine: Gemini Decision 1 & Gemini 4 Hydrogen', () => {
         propaganda_troll: true,
         ai_slop: false,
         custom_keyword: true,
+        elon_ads: true,
       },
     });
     const disabledRes = evaluateChoiceForTweet(
