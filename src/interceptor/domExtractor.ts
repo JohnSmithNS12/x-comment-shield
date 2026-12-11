@@ -60,6 +60,86 @@ function extractRichText(root: Node): string {
   return result;
 }
 
+// The small label X puts on ads instead of a timestamp, in the languages X ships most.
+const AD_LABELS = new Set([
+  'ad',
+  'ads',
+  'promoted',
+  '广告',
+  '廣告',
+  '推广',
+  '已推广',
+  '推廣',
+  '広告',
+  'プロモーション',
+  '광고',
+  'anzeige',
+  'gesponsert',
+  'publicité',
+  'sponsorisé',
+  'anuncio',
+  'promocionado',
+  'patrocinado',
+  'promovido',
+  'реклама',
+]);
+
+function hasOuterTimestamp(articleEl: HTMLElement): boolean {
+  for (const timeEl of Array.from(articleEl.querySelectorAll('time'))) {
+    if (!isInsideQuotedCard(timeEl, articleEl)) return true;
+  }
+  return false;
+}
+
+/**
+ * Detects X's "Ad" marker. Ads show this label where an ordinary post shows its time, so a post
+ * with its own <time> is never treated as an ad, and text inside the post body is ignored.
+ */
+export function isPromotedArticle(articleEl: HTMLElement): boolean {
+  if (hasOuterTimestamp(articleEl)) return false;
+  for (const span of Array.from(articleEl.querySelectorAll('span'))) {
+    if (span.children.length > 0) continue;
+    if (span.closest('[data-testid="tweetText"]')) continue;
+    if (isInsideQuotedCard(span, articleEl)) continue;
+    const label = (span.textContent ?? '').trim().toLowerCase();
+    if (label && AD_LABELS.has(label)) return true;
+  }
+  return false;
+}
+
+/** Outbound links and card domains shown on the post (outside any quoted post). */
+function extractDomLinkUrls(articleEl: HTMLElement): string[] {
+  const urls = new Set<string>();
+  for (const anchor of Array.from(articleEl.querySelectorAll('a[href]'))) {
+    if (isInsideQuotedCard(anchor, articleEl)) continue;
+    const href = anchor.getAttribute('href') ?? '';
+    if (/^https?:\/\//i.test(href) && !/^https?:\/\/t\.co\//i.test(href)) urls.add(href);
+    else if (/^\/i\//.test(href)) urls.add(`https://x.com${href}`);
+    // t.co links show their real destination as text (e.g. "starlink.com/residential…")
+    const shown = (anchor.textContent ?? '').trim().replace(/…$/, '');
+    if (/^(?:https?:\/\/)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/\S*)?$/i.test(shown)) urls.add(shown);
+  }
+  for (const card of Array.from(articleEl.querySelectorAll('[data-testid="card.wrapper"]'))) {
+    if (isInsideQuotedCard(card, articleEl)) continue;
+    // Cards print their domain as "From starlink.com" / "来自 starlink.com" or just "starlink.com"
+    for (const span of Array.from(card.querySelectorAll('span'))) {
+      if (span.children.length > 0) continue;
+      const m = /(?:^|\s)([a-z0-9-]+(?:\.[a-z0-9-]+)+)$/i.exec((span.textContent ?? '').trim());
+      if (m) urls.add(m[1]);
+    }
+  }
+  return Array.from(urls);
+}
+
+function hashText(text: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
 function extractDomMediaUrls(articleEl: HTMLElement): string[] {
   const urls = new Set<string>();
   const images = articleEl.querySelectorAll('[data-testid="tweetPhoto"] img');
@@ -231,7 +311,14 @@ export function extractTweetFromArticle(
     return null;
   }
 
-  const identity = findOuterTweetIdentity(articleEl);
+  const promoted = isPromotedArticle(articleEl);
+  let identity = findOuterTweetIdentity(articleEl);
+  if (!identity && promoted) {
+    // Some ads carry no link to a status page; give them a stable local id from author and text.
+    const author = extractAuthorFromUserNameDom(articleEl, 'promoted');
+    const body = articleEl.querySelector('[data-testid="tweetText"]')?.textContent ?? '';
+    identity = { tweetId: `promoted-${author.screenName || 'unknown'}-${hashText(body)}` };
+  }
   if (!identity) {
     return null;
   }
@@ -250,6 +337,19 @@ export function extractTweetFromArticle(
       const domMedia = extractDomMediaUrls(articleEl);
       if (domMedia.length > 0) {
         updated = { ...updated, mediaUrls: domMedia };
+        dirty = true;
+      }
+    }
+
+    if (promoted && !updated.isPromoted) {
+      updated = { ...updated, isPromoted: true };
+      dirty = true;
+    }
+
+    if (promoted && !updated.linkUrls?.length) {
+      const domLinks = extractDomLinkUrls(articleEl);
+      if (domLinks.length > 0) {
+        updated = { ...updated, linkUrls: domLinks };
         dirty = true;
       }
     }
@@ -311,6 +411,13 @@ export function extractTweetFromArticle(
   }
   if (quotedText) {
     fallbackTweet.quotedText = quotedText;
+  }
+  if (promoted) {
+    fallbackTweet.isPromoted = true;
+  }
+  const linkUrls = extractDomLinkUrls(articleEl);
+  if (linkUrls.length > 0) {
+    fallbackTweet.linkUrls = linkUrls;
   }
 
   // Store fallback tweet (and populate focal root tweet on /status/<rootId> pages so replies resolve rootTweetText)

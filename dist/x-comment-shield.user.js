@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X Comment Shield - 智能评论净化与事实核查
 // @namespace    https://github.com/x-comment-shield
-// @version      1.1.0
+// @version      1.2.0
 // @author       monkey
 // @description  基于 Gemini Decision 1 与多级漏斗的 X(Twitter) 评论毛玻璃屏蔽与联网多模态事实核查工具
 // @match        https://x.com/*
@@ -111,6 +111,9 @@
     if (quotedText !== void 0) merged.quotedText = quotedText;
     const communityNote = incoming.communityNote ?? existing.communityNote;
     if (communityNote !== void 0) merged.communityNote = communityNote;
+    const linkUrls = Array.from(/* @__PURE__ */ new Set([...existing.linkUrls ?? [], ...incoming.linkUrls ?? []]));
+    if (linkUrls.length > 0) merged.linkUrls = linkUrls;
+    if (existing.isPromoted || incoming.isPromoted) merged.isPromoted = true;
     return merged;
   }
   function upsertCapturedTweet(tweet) {
@@ -282,6 +285,33 @@
     const text = extractTweetTextFromNode(unwrapped.tweetNode);
     return text.length > 0 ? text : void 0;
   }
+  const CARD_LINK_KEYS = /* @__PURE__ */ new Set(["vanity_url", "website_url", "domain"]);
+  function extractLinkUrls(tweetNode, legacy) {
+    const urls = /* @__PURE__ */ new Set();
+    const entities = isRecord(legacy == null ? void 0 : legacy.entities) ? legacy.entities : void 0;
+    if (entities && Array.isArray(entities.urls)) {
+      for (const item of entities.urls) {
+        if (!isRecord(item)) continue;
+        const expanded = asNonEmptyString(item.expanded_url);
+        if (expanded) urls.add(expanded);
+      }
+    }
+    const card = isRecord(tweetNode.card) ? tweetNode.card : void 0;
+    const cardLegacy = isRecord(card == null ? void 0 : card.legacy) ? card.legacy : void 0;
+    if (cardLegacy && Array.isArray(cardLegacy.binding_values)) {
+      for (const binding of cardLegacy.binding_values) {
+        if (!isRecord(binding) || typeof binding.key !== "string" || !CARD_LINK_KEYS.has(binding.key)) continue;
+        const value = isRecord(binding.value) ? asNonEmptyString(binding.value.string_value) : void 0;
+        if (value) urls.add(value);
+      }
+    }
+    return Array.from(urls);
+  }
+  function promotedTweetIdFromItem(node) {
+    if (!isRecord(node.promotedMetadata) || !isRecord(node.tweet_results)) return void 0;
+    const unwrapped = unwrapTweetResultNode(node.tweet_results.result);
+    return unwrapped ? asNonEmptyString(unwrapped.tweetNode.rest_id) : void 0;
+  }
   function parseGraphqlTweetNode(tweetNode, wrapper) {
     const tweetId = asNonEmptyString(tweetNode.rest_id);
     if (!tweetId) return null;
@@ -308,6 +338,8 @@
     if (quotedText !== void 0) captured.quotedText = quotedText;
     const communityNote = extractCommunityNote(tweetNode, wrapper);
     if (communityNote !== void 0) captured.communityNote = communityNote;
+    const linkUrls = extractLinkUrls(tweetNode, legacy);
+    if (linkUrls.length > 0) captured.linkUrls = linkUrls;
     return captured;
   }
   function extractRestV2GlobalObjects(payload, collected) {
@@ -367,6 +399,7 @@
     if (!payload || typeof payload !== "object") return [];
     const visited = /* @__PURE__ */ new WeakSet();
     const collected = /* @__PURE__ */ new Map();
+    const promotedIds = /* @__PURE__ */ new Set();
     if (isRecord(payload)) {
       extractRestV2GlobalObjects(payload, collected);
     }
@@ -380,6 +413,8 @@
         }
         return;
       }
+      const promotedId = promotedTweetIdFromItem(node);
+      if (promotedId) promotedIds.add(promotedId);
       const unwrapped = unwrapTweetResultNode(node);
       if (unwrapped) {
         if (unwrapped.wrapper && unwrapped.tweetNode !== node) {
@@ -411,6 +446,10 @@
       }
     };
     walk(payload, 0);
+    for (const id of promotedIds) {
+      const tweet = collected.get(id);
+      if (tweet) tweet.isPromoted = true;
+    }
     const tweets = [];
     for (const tweet of collected.values()) {
       upsertCapturedTweet(tweet);
@@ -571,6 +610,73 @@
     }
     return result;
   }
+  const AD_LABELS = /* @__PURE__ */ new Set([
+    "ad",
+    "ads",
+    "promoted",
+    "广告",
+    "廣告",
+    "推广",
+    "已推广",
+    "推廣",
+    "広告",
+    "プロモーション",
+    "광고",
+    "anzeige",
+    "gesponsert",
+    "publicité",
+    "sponsorisé",
+    "anuncio",
+    "promocionado",
+    "patrocinado",
+    "promovido",
+    "реклама"
+  ]);
+  function hasOuterTimestamp(articleEl) {
+    for (const timeEl of Array.from(articleEl.querySelectorAll("time"))) {
+      if (!isInsideQuotedCard(timeEl, articleEl)) return true;
+    }
+    return false;
+  }
+  function isPromotedArticle(articleEl) {
+    if (hasOuterTimestamp(articleEl)) return false;
+    for (const span of Array.from(articleEl.querySelectorAll("span"))) {
+      if (span.children.length > 0) continue;
+      if (span.closest('[data-testid="tweetText"]')) continue;
+      if (isInsideQuotedCard(span, articleEl)) continue;
+      const label = (span.textContent ?? "").trim().toLowerCase();
+      if (label && AD_LABELS.has(label)) return true;
+    }
+    return false;
+  }
+  function extractDomLinkUrls(articleEl) {
+    const urls = /* @__PURE__ */ new Set();
+    for (const anchor of Array.from(articleEl.querySelectorAll("a[href]"))) {
+      if (isInsideQuotedCard(anchor, articleEl)) continue;
+      const href = anchor.getAttribute("href") ?? "";
+      if (/^https?:\/\//i.test(href) && !/^https?:\/\/t\.co\//i.test(href)) urls.add(href);
+      else if (/^\/i\//.test(href)) urls.add(`https://x.com${href}`);
+      const shown = (anchor.textContent ?? "").trim().replace(/…$/, "");
+      if (/^(?:https?:\/\/)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/\S*)?$/i.test(shown)) urls.add(shown);
+    }
+    for (const card of Array.from(articleEl.querySelectorAll('[data-testid="card.wrapper"]'))) {
+      if (isInsideQuotedCard(card, articleEl)) continue;
+      for (const span of Array.from(card.querySelectorAll("span"))) {
+        if (span.children.length > 0) continue;
+        const m = /(?:^|\s)([a-z0-9-]+(?:\.[a-z0-9-]+)+)$/i.exec((span.textContent ?? "").trim());
+        if (m) urls.add(m[1]);
+      }
+    }
+    return Array.from(urls);
+  }
+  function hashText(text) {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+  }
   function extractDomMediaUrls(articleEl) {
     const urls = /* @__PURE__ */ new Set();
     const images = articleEl.querySelectorAll('[data-testid="tweetPhoto"] img');
@@ -702,10 +808,17 @@
     };
   }
   function extractTweetFromArticle(articleEl) {
+    var _a, _b;
     if (!articleEl || typeof articleEl.querySelectorAll !== "function") {
       return null;
     }
-    const identity = findOuterTweetIdentity(articleEl);
+    const promoted = isPromotedArticle(articleEl);
+    let identity = findOuterTweetIdentity(articleEl);
+    if (!identity && promoted) {
+      const author2 = extractAuthorFromUserNameDom(articleEl, "promoted");
+      const body = ((_a = articleEl.querySelector('[data-testid="tweetText"]')) == null ? void 0 : _a.textContent) ?? "";
+      identity = { tweetId: `promoted-${author2.screenName || "unknown"}-${hashText(body)}` };
+    }
     if (!identity) {
       return null;
     }
@@ -720,6 +833,17 @@
         const domMedia = extractDomMediaUrls(articleEl);
         if (domMedia.length > 0) {
           updated = { ...updated, mediaUrls: domMedia };
+          dirty = true;
+        }
+      }
+      if (promoted && !updated.isPromoted) {
+        updated = { ...updated, isPromoted: true };
+        dirty = true;
+      }
+      if (promoted && !((_b = updated.linkUrls) == null ? void 0 : _b.length)) {
+        const domLinks = extractDomLinkUrls(articleEl);
+        if (domLinks.length > 0) {
+          updated = { ...updated, linkUrls: domLinks };
           dirty = true;
         }
       }
@@ -773,6 +897,13 @@
     if (quotedText) {
       fallbackTweet.quotedText = quotedText;
     }
+    if (promoted) {
+      fallbackTweet.isPromoted = true;
+    }
+    const linkUrls = extractDomLinkUrls(articleEl);
+    if (linkUrls.length > 0) {
+      fallbackTweet.linkUrls = linkUrls;
+    }
     upsertCapturedTweet(fallbackTweet);
     return {
       tweet: getCapturedTweet(tweetId) ?? fallbackTweet,
@@ -810,6 +941,7 @@
     "命中关键词白名单放行": "Matched whitelist keyword (allowed)",
     "ID 含中国国旗拦截": "Blocked: 🇨🇳 in name or handle",
     "命中自定义屏蔽词": "Matched custom block word",
+    "马一龙广告拦截": "Blocked: Elon Ad",
     "高危网评/水军号拦截": "Blocked: high-risk troll account",
     "高危垃圾引流机器人": "Blocked: high-risk spam bot",
     "短评无害放行": "Harmless short reply (allowed)",
@@ -850,7 +982,8 @@
       direct_abuse: true,
       propaganda_troll: true,
       ai_slop: true,
-      custom_keyword: true
+      custom_keyword: true,
+      elon_ads: true
     },
     autoWhitelistFollowing: true,
     // Off by default: AI false positives would otherwise become silent permanent blocks.
@@ -914,7 +1047,7 @@
     };
   }
   function mergeWithDefaultSettings(raw) {
-    var _a, _b, _c, _d;
+    var _a, _b, _c, _d, _e;
     if (!raw || typeof raw !== "object") {
       return cloneSettings(DEFAULT_SETTINGS);
     }
@@ -932,7 +1065,8 @@
         direct_abuse: typeof ((_a = raw.categories) == null ? void 0 : _a.direct_abuse) === "boolean" ? raw.categories.direct_abuse : DEFAULT_SETTINGS.categories.direct_abuse,
         propaganda_troll: typeof ((_b = raw.categories) == null ? void 0 : _b.propaganda_troll) === "boolean" ? raw.categories.propaganda_troll : DEFAULT_SETTINGS.categories.propaganda_troll,
         ai_slop: typeof ((_c = raw.categories) == null ? void 0 : _c.ai_slop) === "boolean" ? raw.categories.ai_slop : DEFAULT_SETTINGS.categories.ai_slop,
-        custom_keyword: typeof ((_d = raw.categories) == null ? void 0 : _d.custom_keyword) === "boolean" ? raw.categories.custom_keyword : DEFAULT_SETTINGS.categories.custom_keyword
+        custom_keyword: typeof ((_d = raw.categories) == null ? void 0 : _d.custom_keyword) === "boolean" ? raw.categories.custom_keyword : DEFAULT_SETTINGS.categories.custom_keyword,
+        elon_ads: typeof ((_e = raw.categories) == null ? void 0 : _e.elon_ads) === "boolean" ? raw.categories.elon_ads : DEFAULT_SETTINGS.categories.elon_ads
       },
       autoWhitelistFollowing: typeof raw.autoWhitelistFollowing === "boolean" ? raw.autoWhitelistFollowing : DEFAULT_SETTINGS.autoWhitelistFollowing,
       autoBlacklistStrikes: typeof raw.autoBlacklistStrikes === "number" && Number.isFinite(raw.autoBlacklistStrikes) ? Math.max(0, Math.floor(raw.autoBlacklistStrikes)) : DEFAULT_SETTINGS.autoBlacklistStrikes,
@@ -1581,6 +1715,56 @@
     }
     return { blacklistAdded, whitelistAdded };
   }
+  const ELON_AD_ACCOUNTS = /* @__PURE__ */ new Set([
+    "starlink",
+    "spacex",
+    "tesla",
+    "tesla_ai",
+    "teslacharging",
+    "teslasolar",
+    "premium",
+    "verified",
+    "x",
+    "xmoney",
+    "xbusiness",
+    "grok",
+    "xai"
+  ]);
+  const ELON_AD_DOMAINS = ["starlink.com", "spacex.com", "tesla.com", "tesla.cn", "grok.com", "x.ai"];
+  const X_PRODUCT_PATH_RE = /^\/i\/(?:premium|premium_sign_up|verified|verified-choose|money|grok)(?:[/?#]|$)/i;
+  const ELON_PRODUCT_TEXT_RE = /\bstarlink\b|\bx\s*premium\b|\bpremium\s*\+|\bx\s*money\b|\btesla\b|\bcybertruck\b|\bcybercab\b|\bmodel\s*[3syx]\b|\bfull\s*self[-\s]?driving\b|\bsuper\s*grok\b|\bgrok\b|\bxai\b|星链|特斯拉|赛博皮卡|X\s*(?:会员|會員)|高级会员/i;
+  function hostMatches(host) {
+    const h = host.toLowerCase().replace(/^www\./, "");
+    return ELON_AD_DOMAINS.some((d) => h === d || h.endsWith(`.${d}`));
+  }
+  function isElonProductUrl(raw) {
+    const value = (raw || "").trim();
+    if (!value) return false;
+    let url;
+    try {
+      url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`);
+    } catch {
+      return false;
+    }
+    const host = url.hostname.toLowerCase().replace(/^www\./, "");
+    if (hostMatches(host)) return true;
+    if (host === "money.x.com") return true;
+    if (host === "x.com" || host === "twitter.com" || host === "mobile.x.com" || host === "mobile.twitter.com") {
+      return X_PRODUCT_PATH_RE.test(url.pathname);
+    }
+    return false;
+  }
+  function detectElonAd(tweet) {
+    if (!tweet.isPromoted) return null;
+    const handle = (tweet.author.screenName || "").replace(/^@+/, "").toLowerCase();
+    if (handle && ELON_AD_ACCOUNTS.has(handle)) return "account";
+    if ((tweet.linkUrls || []).some(isElonProductUrl)) return "link";
+    if (ELON_PRODUCT_TEXT_RE.test(`${tweet.text || ""}
+${tweet.author.displayName || ""}`)) {
+      return "text";
+    }
+    return null;
+  }
   const HARMLESS_SHORT_REACTIONS = /* @__PURE__ */ new Set([
     "哈哈",
     "哈哈哈",
@@ -1797,6 +1981,17 @@
         reasonLabel: "白名单放行",
         confidence: 1,
         source: "whitelist",
+        evaluatedAt: now
+      };
+    }
+    if (settings.categories.elon_ads && detectElonAd(tweet)) {
+      return {
+        tweetId: tweet.tweetId,
+        blocked: true,
+        category: "elon_ad",
+        reasonLabel: "马一龙广告拦截",
+        confidence: 1,
+        source: "local_rule",
         evaluatedAt: now
       };
     }
@@ -6874,6 +7069,15 @@ ${tweet.text || "(Image-only tweet)"}
         }
       },
       {
+        title: tr("马一龙广告", "Elon Ads"),
+        desc: tr("屏蔽带「广告」标记的 Starlink、X Premium、X Money、Tesla、Grok 推广帖（本地 0 延迟，不用 AI）", 'Masks posts marked "Ad" for Starlink, X Premium, X Money, Tesla and Grok (local, instant, no AI)'),
+        checked: settings.categories.elon_ads,
+        onToggle: async (v) => {
+          await saveSettings({ categories: { ...getSettings().categories, elon_ads: v } });
+          showShieldToast(v ? tr("已开启：屏蔽马一龙广告", "On: mask Elon Ads") : tr("已关闭：屏蔽马一龙广告", "Off: mask Elon Ads"));
+        }
+      },
+      {
         title: tr("屏蔽 ID / 昵称含中国国旗 🇨🇳", "Mask accounts with 🇨🇳 in name or handle"),
         desc: tr("本地 0 延迟拦截（已关注与白名单除外）", "Local, instant (followed and whitelisted accounts excepted)"),
         checked: settings.blockChinaFlagInId,
@@ -8223,6 +8427,7 @@ ${tweet.text || "(Image-only tweet)"}
     if (!hasConfiguredApiKey(settings)) {
       viewportObserver == null ? void 0 : viewportObserver.unobserve(article);
       setPendingBadge(article, false);
+      clearGlassMask(article);
       return;
     }
     if (viewportObserver) {

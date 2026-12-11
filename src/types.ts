@@ -4,6 +4,7 @@ export type ViolationCategory =
   | 'ai_slop'
   | 'china_flag_id'
   | 'custom_keyword'
+  | 'elon_ad'
   | 'blacklist'
   | 'normal_or_irony';
 
@@ -30,6 +31,10 @@ export interface CapturedTweet {
   quotedText?: string;
   communityNote?: string;
   mediaUrls: string[];
+  /** Outbound link targets (expanded URLs and card domains), used to recognise ad destinations. */
+  linkUrls?: string[];
+  /** True when X marked the post as an ad (GraphQL promotedMetadata or the "Ad" label in the page). */
+  isPromoted?: boolean;
   author: TweetAuthor;
 }
 
@@ -102,6 +107,7 @@ export interface ShieldSettings {
     propaganda_troll: boolean;
     ai_slop: boolean;
     custom_keyword: boolean;
+    elon_ads: boolean;
   };
   autoWhitelistFollowing: boolean;
   autoBlacklistStrikes: number;
