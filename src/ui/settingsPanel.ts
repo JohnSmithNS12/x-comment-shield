@@ -1,5 +1,6 @@
 import type {
   AiProvider,
+  AiViolationCategory,
   BlacklistEntry,
   FactCheckImageQuality,
   FactCheckThinkingLevel,
@@ -11,19 +12,26 @@ import type {
 import {
   addBlacklist,
   addWhitelist,
+  clearRlFeedbackEntries,
   exportBackupJson,
   getBlacklist,
+  getRlFeedbackEntries,
   getSettings,
   getStats,
   getWhitelist,
   importBackupJson,
   onSettingsChanged,
   removeBlacklist,
+  removeRlFeedbackEntry,
   removeWhitelist,
   saveSettings,
 } from '../storage/db';
 import { syncAllSubscriptions, syncWithGist } from '../sync/cloudSync';
 import { testAiConnection } from '../ai/decisionEngine';
+import {
+  distillPersonalPolicyRules,
+  getEffectiveCategoryThreshold,
+} from '../ai/preferenceLearning';
 import { detectXTheme, showShieldToast } from './glassMask';
 import { createIconElement, type IconName } from './icons';
 import { tr, trReason } from '../i18n';
@@ -31,7 +39,7 @@ import { tr, trReason } from '../i18n';
 const HOST_ID = 'xshield-root-host';
 const SIDEBAR_STYLE_ID = 'xshield-sidebar-styles';
 
-export type TabKey = 'api' | 'rules' | 'lists' | 'cloud' | 'advanced' | 'stats';
+export type TabKey = 'api' | 'rules' | 'rl' | 'lists' | 'cloud' | 'advanced' | 'stats';
 
 export interface SettingsPanelCallbacks {
   onListsMutated?: () => void;
@@ -775,9 +783,73 @@ function getShadowStyles(): string {
     }
 
     @media (min-width: 681px) and (min-height: 580px) {
-      .modal-body[data-active-tab="lists"] {
+      .modal-body[data-active-tab="lists"],
+      .modal-body[data-active-tab="rl"] {
         overflow-y: hidden;
       }
+    }
+
+    .rl-calib-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .rl-calib-tile {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 8px 11px;
+      border-radius: 12px;
+      background: var(--dg-track);
+      border: 1px solid var(--dg-border);
+      min-width: 0;
+    }
+
+    .rl-calib-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--dg-text);
+    }
+
+    .rl-calib-meta {
+      font-family: var(--dg-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 11px;
+      color: var(--dg-muted);
+    }
+
+    .rl-rules-textarea {
+      flex: 1;
+      min-height: 150px;
+      resize: none;
+      line-height: 1.56;
+    }
+
+    .rl-verdict-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .rl-verdict-pill[data-verdict="allow"] {
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.34);
+      color: #10b981;
+    }
+
+    .rl-verdict-pill[data-verdict="block"] {
+      background: rgba(244, 63, 94, 0.14);
+      border: 1px solid rgba(244, 63, 94, 0.34);
+      color: #f43f5e;
     }
 
     .section-eyebrow {
@@ -1504,6 +1576,7 @@ function getShadowStyles(): string {
       .lists-split-grid,
       .sub-input-grid,
       .dual-editor-grid,
+      .rl-calib-grid,
       .stats-grid {
         grid-template-columns: 1fr;
       }
@@ -2262,6 +2335,360 @@ function renderRulesTab(container: HTMLElement): void {
 
   editorsGrid.append(wlKwCard, kwCard);
   container.append(topBento, catCard, editorsGrid);
+}
+
+/* ---------------- TAB 3b: 偏好强化学习 (RL 闭环教学、防误伤门槛校准与个人准则) ---------------- */
+function renderRlTab(container: HTMLElement): void {
+  const settings = getSettings();
+  const entries = getRlFeedbackEntries();
+  const baseThresholdMap: Record<StrictnessLevel, number> = {
+    strict: 0.55,
+    standard: 0.68,
+    relaxed: 0.8,
+  };
+  const baseThresh = baseThresholdMap[settings.strictness] ?? 0.68;
+
+  // Card 1: RL Switches & Dynamic Category Threshold Calibration
+  const ctrlCard = document.createElement('div');
+  ctrlCard.className = 'card';
+
+  const ctrlHead = document.createElement('div');
+  ctrlHead.className = 'card-title';
+  const countBadge = document.createElement('span');
+  countBadge.className = 'tag';
+  const allowCount = entries.filter((e) => e.verdict === 'allow').length;
+  const blockCount = entries.filter((e) => e.verdict === 'block').length;
+  countBadge.textContent = tr(
+    `样本 ${entries.length} (纠错放行 ${allowCount} / 补拦 ${blockCount})`,
+    `${entries.length} samples (${allowCount} false pos. / ${blockCount} flagged)`,
+  );
+  ctrlHead.append(
+    createCardHeading(
+      'spark',
+      tr('偏好强化学习闭环（低误拦优先）', 'Preference learning loop (low false-positive priority)'),
+    ),
+    countBadge,
+  );
+
+  const switchGrid = document.createElement('div');
+  switchGrid.className = 'switch-grid-2col';
+
+  const rlSwitches: Array<{
+    title: string;
+    checked: boolean;
+    onChange: (val: boolean) => Promise<void>;
+  }> = [
+    {
+      title: tr('启用相似案例记忆与偏好学习', 'Enable few-shot memory & preference learning'),
+      checked: settings.rlEnabled,
+      onChange: async (v) => {
+        await saveSettings({ rlEnabled: v });
+        showShieldToast(
+          v
+            ? tr('已启用偏好强化学习', 'Preference learning enabled')
+            : tr('已暂停偏好强化学习', 'Preference learning paused'),
+        );
+      },
+    },
+    {
+      title: tr('自动微调分类防误伤灵敏度门槛', 'Auto-calibrate per-category sensitivity thresholds'),
+      checked: settings.rlAutoThreshold,
+      onChange: async (v) => {
+        await saveSettings({ rlAutoThreshold: v });
+        showShieldToast(
+          v
+            ? tr('已开启动态门槛校准', 'Dynamic threshold calibration on')
+            : tr('已固定使用全局严格度门槛', 'Using fixed global strictness threshold'),
+        );
+      },
+    },
+    {
+      title: tr('未屏蔽推文底部显示「补拦」标注按钮', 'Show "Flag" feedback button on unmasked posts'),
+      checked: settings.showMissedTeachButton,
+      onChange: async (v) => {
+        await saveSettings({ showMissedTeachButton: v });
+        showShieldToast(
+          v
+            ? tr('已开启推文底部「补拦」标注按钮', 'Post "Flag" feedback button shown')
+            : tr('已隐藏推文底部「补拦」标注按钮', 'Post "Flag" feedback button hidden'),
+        );
+      },
+    },
+  ];
+
+  for (const sw of rlSwitches) {
+    const tile = document.createElement('div');
+    tile.className = 'switch-tile';
+    const lbl = document.createElement('div');
+    lbl.className = 'row-label';
+    const st = document.createElement('strong');
+    st.textContent = sw.title;
+    lbl.appendChild(st);
+    tile.append(lbl, createSwitch(sw.checked, sw.onChange));
+    switchGrid.appendChild(tile);
+  }
+
+  const calibGrid = document.createElement('div');
+  calibGrid.className = 'rl-calib-grid';
+
+  const catLabels: Array<{ key: AiViolationCategory; name: string }> = [
+    { key: 'direct_abuse', name: tr('直球辱骂', 'Direct abuse') },
+    { key: 'propaganda_troll', name: tr('网评/极端话术', 'Paid troll') },
+    { key: 'ai_slop', name: tr('AI 生成废话', 'AI slop') },
+  ];
+
+  for (const cat of catLabels) {
+    const tile = document.createElement('div');
+    tile.className = 'rl-calib-tile';
+    const rawOffset = settings.rlCategoryOffsets?.[cat.key] ?? 0;
+    const effThresh = getEffectiveCategoryThreshold(baseThresh, cat.key, settings);
+
+    const head = document.createElement('div');
+    head.className = 'rl-calib-head';
+    const nm = document.createElement('span');
+    nm.textContent = cat.name;
+    const offTag = document.createElement('span');
+    offTag.className = 'tag';
+    const offPct = Math.round(rawOffset * 100);
+    offTag.textContent = offPct === 0 ? '±0%' : offPct > 0 ? `+${offPct}%` : `${offPct}%`;
+    head.append(nm, offTag);
+
+    const meta = document.createElement('div');
+    meta.className = 'rl-calib-meta';
+    meta.textContent = tr(
+      `当前触发阈值 ${Math.round(effThresh * 100)}% (基准 ${Math.round(baseThresh * 100)}%)`,
+      `Active threshold ${Math.round(effThresh * 100)}% (base ${Math.round(baseThresh * 100)}%)`,
+    );
+    tile.append(head, meta);
+    calibGrid.appendChild(tile);
+  }
+
+  const calibFooter = document.createElement('div');
+  calibFooter.className = 'row-between';
+  const calibHint = document.createElement('span');
+  calibHint.className = 'card-desc';
+  calibHint.textContent = tr(
+    '点击「纠错放行」将上调对应类别触发阈值 (+3%) 以抑制误拦；点击「补拦」将适度下调阈值 (-2.5%) 以提升召回。',
+    'Clicking "False positive" raises that category threshold (+3%) to curb over-blocking; "Flag" lowers it (-2.5%) to improve recall.',
+  );
+
+  const resetOffsetsBtn = document.createElement('button');
+  resetOffsetsBtn.type = 'button';
+  resetOffsetsBtn.className = 'btn btn-sm';
+  resetOffsetsBtn.setAttribute('data-rl-action', 'reset-offsets');
+  const roTxt = document.createElement('span');
+  roTxt.textContent = tr('重置门槛微调', 'Reset thresholds');
+  resetOffsetsBtn.append(createIconElement('refresh', 12), roTxt);
+  resetOffsetsBtn.addEventListener('click', async () => {
+    await saveSettings({
+      rlCategoryOffsets: { direct_abuse: 0, propaganda_troll: 0, ai_slop: 0 },
+    });
+    renderCurrentTabFn?.();
+    showShieldToast(tr('已将各类别动态门槛重置为基准值', 'Category thresholds reset to baseline'));
+  });
+
+  calibFooter.append(calibHint, resetOffsetsBtn);
+  ctrlCard.append(ctrlHead, switchGrid, calibGrid, calibFooter);
+
+  // Split Grid: Left = AI-Distilled Personal Policy Rules | Right = Feedback Sample Pool
+  const splitGrid = document.createElement('div');
+  splitGrid.className = 'lists-split-grid';
+
+  const ruleCard = document.createElement('div');
+  ruleCard.className = 'card list-card-stretch';
+
+  const ruleHead = document.createElement('div');
+  ruleHead.className = 'card-title';
+  const ruleActions = document.createElement('div');
+  ruleActions.style.display = 'inline-flex';
+  ruleActions.style.gap = '6px';
+  ruleActions.style.flexWrap = 'wrap';
+
+  const distillBtn = document.createElement('button');
+  distillBtn.type = 'button';
+  distillBtn.className = 'btn btn-primary btn-sm';
+  distillBtn.setAttribute('data-rl-action', 'distill-rules');
+  const setDistillState = (busy: boolean) => {
+    distillBtn.replaceChildren();
+    const t = document.createElement('span');
+    t.textContent = busy
+      ? tr('AI 提炼中...', 'Distilling...')
+      : tr('AI 提炼个人准则', 'Distill personal rules');
+    distillBtn.append(createIconElement('spark', 12), t);
+  };
+  setDistillState(false);
+
+  const saveRuleBtn = document.createElement('button');
+  saveRuleBtn.type = 'button';
+  saveRuleBtn.className = 'btn btn-outline-blue btn-sm';
+  saveRuleBtn.setAttribute('data-rl-action', 'save-rules');
+  const srTxt = document.createElement('span');
+  srTxt.textContent = tr('保存准则', 'Save rules');
+  saveRuleBtn.append(createIconElement('check', 12), srTxt);
+
+  ruleActions.append(distillBtn, saveRuleBtn);
+  ruleHead.append(createCardHeading('cpu', tr('个人专属判别准则', 'Personal policy rules')), ruleActions);
+
+  const ruleTextarea = document.createElement('textarea');
+  ruleTextarea.className = 'rl-rules-textarea';
+  ruleTextarea.setAttribute('data-rl-rules-input', 'true');
+  ruleTextarea.placeholder = tr(
+    '点击上方「AI 提炼个人准则」由大模型自动总结您的容忍边界，或在此直接编辑（每行一条）：\n- 例如：遇到“遥遥领先”配调侃语气的回复一律按反讽放行…',
+    'Click "Distill personal rules" to summarize your feedback automatically, or write custom boundary rules here (one per line)...',
+  );
+  ruleTextarea.value = settings.rlDistilledRules || '';
+
+  const ruleStatus = document.createElement('span');
+  ruleStatus.className = 'card-desc';
+  ruleStatus.textContent = settings.rlLastDistilledAt
+    ? tr(
+        `上次提炼: ${new Date(settings.rlLastDistilledAt).toLocaleString('zh-CN')} · 自动注入后续每批 AI 判定`,
+        `Last distilled: ${new Date(settings.rlLastDistilledAt).toLocaleString()} · auto-injected into AI batches`,
+      )
+    : tr(
+        '规则会自动随每批评论请求注入 AI 判定上下文（留空则仅使用相似案例记忆与动态门槛）。',
+        'Saved rules are injected into every AI moderation batch alongside similar past corrections.',
+      );
+
+  saveRuleBtn.addEventListener('click', async () => {
+    await saveSettings({ rlDistilledRules: ruleTextarea.value.trim() });
+    showShieldToast(tr('已保存个人专属判别准则', 'Saved personal policy rules'));
+  });
+
+  distillBtn.addEventListener('click', async () => {
+    const currentEntries = getRlFeedbackEntries();
+    if (currentEntries.length === 0) {
+      showShieldToast(
+        tr(
+          '请先通过「纠错放行」或「补拦」收集至少 1 条反馈样本',
+          'Collect at least 1 feedback sample via "False positive" or "Flag" first',
+        ),
+      );
+      return;
+    }
+    distillBtn.disabled = true;
+    setDistillState(true);
+    try {
+      const distilled = await distillPersonalPolicyRules(currentEntries, getSettings());
+      ruleTextarea.value = distilled;
+      ruleStatus.textContent = tr(
+        `刚刚提炼完成 (${new Date().toLocaleTimeString('zh-CN')}) · 已自动生效`,
+        `Just distilled (${new Date().toLocaleTimeString()}) · active now`,
+      );
+      showShieldToast(tr('已根据历史纠错样本提炼个人专属准则', 'Distilled personal rules from your feedback'));
+    } catch (err) {
+      showShieldToast(
+        tr(
+          `准则提炼失败：${err instanceof Error ? err.message : String(err)}`,
+          `Rule distillation failed: ${err instanceof Error ? err.message : String(err)}`,
+        ),
+      );
+    } finally {
+      distillBtn.disabled = false;
+      setDistillState(false);
+    }
+  });
+
+  ruleCard.append(ruleHead, ruleTextarea, ruleStatus);
+
+  // Right Card: Feedback Memory Pool
+  const sampleCard = document.createElement('div');
+  sampleCard.className = 'card list-card-stretch';
+
+  const sampleHead = document.createElement('div');
+  sampleHead.className = 'card-title';
+  const clearBtn = document.createElement('button');
+  clearBtn.type = 'button';
+  clearBtn.className = 'btn btn-danger';
+  clearBtn.setAttribute('data-rl-action', 'clear-samples');
+  clearBtn.textContent = tr('清空样本', 'Clear all');
+  clearBtn.addEventListener('click', async () => {
+    await clearRlFeedbackEntries();
+    renderCurrentTabFn?.();
+    showShieldToast(tr('已清空强化学习纠错样本库', 'Cleared feedback sample memory'));
+  });
+  sampleHead.append(createCardHeading('list', tr('反馈校准样本库', 'Feedback memory')), clearBtn);
+
+  const sampleBox = document.createElement('div');
+  sampleBox.className = 'list-box';
+  sampleBox.setAttribute('data-rl-sample-list', 'true');
+
+  if (entries.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'card-desc';
+    empty.textContent = tr(
+      '暂无反馈样本。遇到误拦时可展开遮罩点击「纠错放行」；遇到漏拦评论时可点击推文底部「补拦」完成标注。',
+      'No feedback samples yet. Click "False positive" on an opened mask or "Flag" on any reply to calibrate the shield.',
+    );
+    sampleBox.appendChild(empty);
+  } else {
+    const catNameMap: Record<string, string> = {
+      direct_abuse: tr('直球辱骂', 'Direct abuse'),
+      propaganda_troll: tr('网评话术', 'Paid troll'),
+      ai_slop: tr('AI 废话', 'AI slop'),
+      normal_or_irony: tr('正常/反讽', 'Normal/irony'),
+    };
+    for (const entry of entries) {
+      const row = document.createElement('div');
+      row.className = 'list-item';
+
+      const meta = document.createElement('div');
+      meta.className = 'list-meta';
+
+      const primary = document.createElement('div');
+      primary.className = 'list-primary';
+
+      const pill = document.createElement('span');
+      pill.className = 'rl-verdict-pill';
+      pill.setAttribute('data-verdict', entry.verdict);
+      pill.textContent =
+        entry.verdict === 'allow'
+          ? tr('误拦校准', 'False positive')
+          : tr('漏拦补录', 'Missed block');
+
+      const catTag = document.createElement('span');
+      catTag.className = 'tag';
+      catTag.textContent =
+        entry.verdict === 'allow' && entry.originalCategory
+          ? tr(
+              `原判 ${catNameMap[entry.originalCategory] || entry.originalCategory}`,
+              `Was ${catNameMap[entry.originalCategory] || entry.originalCategory}`,
+            )
+          : catNameMap[entry.targetCategory] || entry.targetCategory;
+
+      const textPreview = document.createElement('span');
+      textPreview.textContent =
+        entry.tweetText.length > 42 ? `${entry.tweetText.slice(0, 42)}…` : entry.tweetText;
+
+      primary.append(pill, catTag, textPreview);
+
+      const sec = document.createElement('div');
+      sec.className = 'list-secondary';
+      const timeStr = new Date(entry.createdAt).toLocaleString();
+      const ctxPrefix = tr('上文: ', 'Context: ');
+      sec.textContent = [entry.authorHandle, entry.contextText ? `${ctxPrefix}${entry.contextText}` : '', timeStr]
+        .filter(Boolean)
+        .join(' · ');
+
+      meta.append(primary, sec);
+
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'btn btn-danger';
+      rmBtn.textContent = tr('移除', 'Remove');
+      rmBtn.addEventListener('click', async () => {
+        await removeRlFeedbackEntry(entry.id);
+        renderCurrentTabFn?.();
+      });
+
+      row.append(meta, rmBtn);
+      sampleBox.appendChild(row);
+    }
+  }
+
+  sampleCard.append(sampleHead, sampleBox);
+  splitGrid.append(ruleCard, sampleCard);
+  container.append(ctrlCard, splitGrid);
 }
 
 /* ---------------- TAB 3: 黑白名单管理 (仅列表容器内部滚动) ---------------- */
@@ -3445,6 +3872,7 @@ export function initSettingsPanel(callbacks: SettingsPanelCallbacks = {}): void 
   const tabs: Array<{ key: TabKey; icon: IconName; label: string }> = [
     { key: 'api', icon: 'bolt', label: tr('快速配置', 'Quick setup') },
     { key: 'rules', icon: 'sliders', label: tr('过滤规则', 'Filter rules') },
+    { key: 'rl', icon: 'spark', label: tr('强化学习', 'AI learning') },
     { key: 'lists', icon: 'list', label: tr('黑白名单', 'Lists') },
     { key: 'cloud', icon: 'cloud', label: tr('云端同步', 'Cloud sync') },
     { key: 'advanced', icon: 'cpu', label: tr('高级设置', 'Advanced') },
@@ -3460,6 +3888,7 @@ export function initSettingsPanel(callbacks: SettingsPanelCallbacks = {}): void 
     body.scrollTop = 0;
     if (activeTab === 'api') renderApiTab(body);
     else if (activeTab === 'rules') renderRulesTab(body);
+    else if (activeTab === 'rl') renderRlTab(body);
     else if (activeTab === 'lists') renderListsTab(body);
     else if (activeTab === 'cloud') renderCloudTab(body);
     else if (activeTab === 'advanced') renderAdvancedTab(body);

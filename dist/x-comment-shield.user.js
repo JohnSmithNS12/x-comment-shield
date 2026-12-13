@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X Comment Shield - 智能评论净化与事实核查
 // @namespace    https://github.com/x-comment-shield
-// @version      1.2.0
+// @version      1.3.0
 // @author       monkey
 // @description  基于 Gemini Decision 1 与多级漏斗的 X(Twitter) 评论毛玻璃屏蔽与联网多模态事实核查工具
 // @match        https://x.com/*
@@ -946,6 +946,11 @@
     "高危垃圾引流机器人": "Blocked: high-risk spam bot",
     "短评无害放行": "Harmless short reply (allowed)",
     "手动白名单放行": "Manually whitelisted (allowed)",
+    // User RL teaching overrides
+    "已纠错放行": "False positive (allowed)",
+    "直球辱骂/人身攻击 (人工标注)": "Direct abuse / personal attack (labeled)",
+    "疑似网评员/极端话术 (人工标注)": "Suspected paid troll / extremist talking points (labeled)",
+    "疑似 AI 生成废话 (人工标注)": "Suspected AI-generated slop (labeled)",
     // Blacklist entry reasons
     "违规账号": "Violating account",
     "云端共享黑名单": "Cloud shared blacklist",
@@ -1000,6 +1005,15 @@
     factCheckImageTimeoutSec: 8,
     factCheckImageQuality: "medium",
     factCheckAutoRetry: true,
+    rlEnabled: true,
+    showMissedTeachButton: true,
+    rlAutoThreshold: true,
+    rlCategoryOffsets: {
+      direct_abuse: 0,
+      propaganda_troll: 0,
+      ai_slop: 0
+    },
+    rlDistilledRules: "",
     gistToken: "",
     gistId: "",
     subscriptions: []
@@ -1013,15 +1027,19 @@
   const KV_SETTINGS_KEY = "xshield_settings_v1";
   const KV_STATS_KEY = "xshield_stats_v1";
   const IDB_NAME = "x_comment_shield_db";
-  const IDB_VERSION = 1;
+  const IDB_VERSION = 2;
   const STORE_WHITELIST = "whitelist";
   const STORE_BLACKLIST = "blacklist";
   const STORE_META = "meta";
   const STORE_DECISIONS = "decisions";
   const STORE_FACT_CHECKS = "fact_checks";
   const STORE_STRIKES = "strikes";
+  const STORE_RL_FEEDBACK = "rl_feedback";
   const MAX_DECISION_CACHE = 5e3;
   const MAX_FACT_CHECK_CACHE = 1e3;
+  const MAX_RL_FEEDBACK = 200;
+  const MIN_RL_OFFSET = -0.18;
+  const MAX_RL_OFFSET = 0.22;
   const memoryKv = /* @__PURE__ */ new Map();
   let currentSettings = cloneSettings(DEFAULT_SETTINGS);
   let currentStats = { ...DEFAULT_STATS };
@@ -1035,14 +1053,30 @@
   const strikesMap = /* @__PURE__ */ new Map();
   const decisionCache = /* @__PURE__ */ new Map();
   const factCheckCache = /* @__PURE__ */ new Map();
+  const rlFeedbackMap = /* @__PURE__ */ new Map();
   let dbInstance = null;
   let initPromise = null;
+  function clampRlOffset(val) {
+    const num = typeof val === "number" ? val : Number(val);
+    if (!Number.isFinite(num)) return 0;
+    return Number(Math.min(MAX_RL_OFFSET, Math.max(MIN_RL_OFFSET, num)).toFixed(4));
+  }
+  function normalizeRlOffsets(raw) {
+    return {
+      direct_abuse: clampRlOffset((raw == null ? void 0 : raw.direct_abuse) ?? DEFAULT_SETTINGS.rlCategoryOffsets.direct_abuse),
+      propaganda_troll: clampRlOffset(
+        (raw == null ? void 0 : raw.propaganda_troll) ?? DEFAULT_SETTINGS.rlCategoryOffsets.propaganda_troll
+      ),
+      ai_slop: clampRlOffset((raw == null ? void 0 : raw.ai_slop) ?? DEFAULT_SETTINGS.rlCategoryOffsets.ai_slop)
+    };
+  }
   function cloneSettings(s) {
     return {
       ...s,
       categories: { ...s.categories },
       whitelistKeywords: [...s.whitelistKeywords],
       customKeywords: [...s.customKeywords],
+      rlCategoryOffsets: { ...s.rlCategoryOffsets },
       subscriptions: s.subscriptions.map((sub) => ({ ...sub }))
     };
   }
@@ -1081,6 +1115,12 @@
       factCheckImageTimeoutSec: typeof raw.factCheckImageTimeoutSec === "number" && Number.isFinite(raw.factCheckImageTimeoutSec) ? Math.min(60, Math.max(3, Math.round(raw.factCheckImageTimeoutSec))) : DEFAULT_SETTINGS.factCheckImageTimeoutSec,
       factCheckImageQuality: raw.factCheckImageQuality === "low" || raw.factCheckImageQuality === "medium" || raw.factCheckImageQuality === "high" ? raw.factCheckImageQuality : DEFAULT_SETTINGS.factCheckImageQuality,
       factCheckAutoRetry: typeof raw.factCheckAutoRetry === "boolean" ? raw.factCheckAutoRetry : DEFAULT_SETTINGS.factCheckAutoRetry,
+      rlEnabled: typeof raw.rlEnabled === "boolean" ? raw.rlEnabled : DEFAULT_SETTINGS.rlEnabled,
+      showMissedTeachButton: typeof raw.showMissedTeachButton === "boolean" ? raw.showMissedTeachButton : DEFAULT_SETTINGS.showMissedTeachButton,
+      rlAutoThreshold: typeof raw.rlAutoThreshold === "boolean" ? raw.rlAutoThreshold : DEFAULT_SETTINGS.rlAutoThreshold,
+      rlCategoryOffsets: normalizeRlOffsets(raw.rlCategoryOffsets),
+      rlDistilledRules: typeof raw.rlDistilledRules === "string" ? raw.rlDistilledRules : DEFAULT_SETTINGS.rlDistilledRules,
+      ...typeof raw.rlLastDistilledAt === "number" && Number.isFinite(raw.rlLastDistilledAt) ? { rlLastDistilledAt: raw.rlLastDistilledAt } : {},
       gistToken: typeof raw.gistToken === "string" ? raw.gistToken : DEFAULT_SETTINGS.gistToken,
       gistId: typeof raw.gistId === "string" ? raw.gistId : DEFAULT_SETTINGS.gistId,
       subscriptions: Array.isArray(raw.subscriptions) ? raw.subscriptions.filter((sub) => sub && typeof sub.url === "string").map((sub) => ({
@@ -1220,6 +1260,9 @@
           if (!db.objectStoreNames.contains(STORE_STRIKES)) {
             db.createObjectStore(STORE_STRIKES, { keyPath: "userId" });
           }
+          if (!db.objectStoreNames.contains(STORE_RL_FEEDBACK)) {
+            db.createObjectStore(STORE_RL_FEEDBACK, { keyPath: "id" });
+          }
         };
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => resolve(null);
@@ -1314,13 +1357,14 @@
     initPromise = (async () => {
       dbInstance = await openIndexedDb();
       if (!dbInstance) return;
-      const [whitelistRows, blacklistRows, metaRows, decisionRows, factRows, strikeRows] = await Promise.all([
+      const [whitelistRows, blacklistRows, metaRows, decisionRows, factRows, strikeRows, rlRows] = await Promise.all([
         idbGetAll(dbInstance, STORE_WHITELIST),
         idbGetAll(dbInstance, STORE_BLACKLIST),
         idbGetAll(dbInstance, STORE_META),
         idbGetAll(dbInstance, STORE_DECISIONS),
         idbGetAll(dbInstance, STORE_FACT_CHECKS),
-        idbGetAll(dbInstance, STORE_STRIKES)
+        idbGetAll(dbInstance, STORE_STRIKES),
+        idbGetAll(dbInstance, STORE_RL_FEEDBACK)
       ]);
       for (const row of whitelistRows) {
         if (row && typeof row.id === "string") {
@@ -1353,6 +1397,10 @@
           strikesMap.set(s.userId, s);
         }
       }
+      const sortedRl = rlRows.filter((r) => r && typeof r.id === "string" && typeof r.tweetText === "string").sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)).slice(-MAX_RL_FEEDBACK);
+      for (const r of sortedRl) {
+        rlFeedbackMap.set(r.id, r);
+      }
     })();
     return initPromise;
   }
@@ -1368,6 +1416,10 @@
       categories: {
         ...currentSettings.categories,
         ...partial.categories ?? {}
+      },
+      rlCategoryOffsets: {
+        ...currentSettings.rlCategoryOffsets,
+        ...partial.rlCategoryOffsets ?? {}
       }
     });
     currentSettings = merged;
@@ -1557,6 +1609,83 @@
     });
     return true;
   }
+  async function revertStrikeOnFalsePositive(author) {
+    const rawId = author.userId || (author.screenName ? `@${normalizeHandle(author.screenName)}` : "");
+    const key = normalizeIdKey(rawId);
+    if (!key) return false;
+    const existingStrike = strikesMap.get(key);
+    const nextCount = existingStrike ? Math.max(0, existingStrike.count - 1) : 0;
+    if (existingStrike) {
+      if (nextCount === 0) {
+        strikesMap.delete(key);
+        await idbDelete(dbInstance, STORE_STRIKES, key);
+      } else {
+        const updated = {
+          userId: key,
+          count: nextCount,
+          updatedAt: Date.now()
+        };
+        strikesMap.set(key, updated);
+        await idbPut(dbInstance, STORE_STRIKES, updated);
+      }
+    }
+    const bl = localBlacklistMap.get(key);
+    const threshold = getSettings().autoBlacklistStrikes;
+    if (bl && bl.source === "auto" && threshold > 0 && nextCount < threshold) {
+      localBlacklistMap.delete(key);
+      if (bl.screenName) {
+        const h = normalizeHandle(bl.screenName);
+        if (blacklistHandleIndex.get(h) === key) {
+          blacklistHandleIndex.delete(h);
+        }
+      }
+      await idbDelete(dbInstance, STORE_BLACKLIST, key);
+      return true;
+    }
+    return false;
+  }
+  function getRlFeedbackEntries() {
+    return Array.from(rlFeedbackMap.values()).map((entry) => ({ ...entry })).sort((a, b) => b.createdAt - a.createdAt);
+  }
+  async function addRlFeedbackEntry(entry) {
+    if (!(entry == null ? void 0 : entry.id) || !entry.tweetText) return;
+    const normalized = {
+      ...entry,
+      tweetText: entry.tweetText.trim().slice(0, 500),
+      ...entry.contextText ? { contextText: entry.contextText.trim().slice(0, 300) } : {},
+      createdAt: typeof entry.createdAt === "number" ? entry.createdAt : Date.now()
+    };
+    if (rlFeedbackMap.has(normalized.id)) {
+      rlFeedbackMap.delete(normalized.id);
+    } else if (rlFeedbackMap.size >= MAX_RL_FEEDBACK) {
+      let oldestId = null;
+      let oldestTs = Infinity;
+      for (const [id, item] of rlFeedbackMap.entries()) {
+        if (item.createdAt < oldestTs) {
+          oldestTs = item.createdAt;
+          oldestId = id;
+        }
+      }
+      if (oldestId) {
+        rlFeedbackMap.delete(oldestId);
+        void idbDelete(dbInstance, STORE_RL_FEEDBACK, oldestId);
+      }
+    }
+    rlFeedbackMap.set(normalized.id, normalized);
+    await idbPut(dbInstance, STORE_RL_FEEDBACK, normalized);
+  }
+  async function removeRlFeedbackEntry(id) {
+    if (!id || !rlFeedbackMap.has(id)) return;
+    rlFeedbackMap.delete(id);
+    await idbDelete(dbInstance, STORE_RL_FEEDBACK, id);
+  }
+  async function clearRlFeedbackEntries() {
+    const ids = Array.from(rlFeedbackMap.keys());
+    rlFeedbackMap.clear();
+    for (const id of ids) {
+      await idbDelete(dbInstance, STORE_RL_FEEDBACK, id);
+    }
+  }
   function getCachedDecision(tweetId) {
     if (!tweetId) return null;
     const hit = decisionCache.get(tweetId);
@@ -1626,12 +1755,15 @@
   function exportBackupJson() {
     ensureKvHydrated();
     const payload = {
-      version: 1,
+      version: 2,
       exportedAt: Date.now(),
       blacklist: getBlacklist(),
       whitelist: getWhitelist(),
       whitelistKeywords: [...currentSettings.whitelistKeywords],
-      customKeywords: [...currentSettings.customKeywords]
+      customKeywords: [...currentSettings.customKeywords],
+      rlFeedback: getRlFeedbackEntries(),
+      rlCategoryOffsets: { ...currentSettings.rlCategoryOffsets },
+      rlDistilledRules: currentSettings.rlDistilledRules
     };
     return JSON.stringify(payload, null, 2);
   }
@@ -1711,6 +1843,43 @@
       );
       if (mergedKeywords.length !== currentSettings.customKeywords.length) {
         await saveSettings({ customKeywords: mergedKeywords });
+      }
+    }
+    if (Array.isArray(data.rlFeedback) && data.rlFeedback.length > 0) {
+      for (const rawItem of data.rlFeedback) {
+        if (!rawItem || typeof rawItem !== "object") continue;
+        const item = rawItem;
+        if (typeof item.id !== "string" || !item.id.trim() || typeof item.tweetText !== "string" || !item.tweetText.trim()) {
+          continue;
+        }
+        if (rlFeedbackMap.has(item.id)) continue;
+        const verdict = item.verdict === "block" ? "block" : "allow";
+        const targetCategory = item.targetCategory === "direct_abuse" || item.targetCategory === "propaganda_troll" || item.targetCategory === "ai_slop" || item.targetCategory === "normal_or_irony" ? item.targetCategory : verdict === "allow" ? "normal_or_irony" : "propaganda_troll";
+        await addRlFeedbackEntry({
+          id: item.id,
+          tweetText: item.tweetText,
+          ...typeof item.contextText === "string" && item.contextText.trim() ? { contextText: item.contextText } : {},
+          ...typeof item.authorHandle === "string" && item.authorHandle.trim() ? { authorHandle: item.authorHandle } : {},
+          verdict,
+          ...item.originalCategory ? { originalCategory: item.originalCategory } : {},
+          targetCategory,
+          createdAt: typeof item.createdAt === "number" ? item.createdAt : Date.now()
+        });
+      }
+    }
+    if (data.rlCategoryOffsets && typeof data.rlCategoryOffsets === "object") {
+      ensureKvHydrated();
+      const isDefaultOffsets = currentSettings.rlCategoryOffsets.direct_abuse === 0 && currentSettings.rlCategoryOffsets.propaganda_troll === 0 && currentSettings.rlCategoryOffsets.ai_slop === 0;
+      if (isDefaultOffsets) {
+        await saveSettings({
+          rlCategoryOffsets: normalizeRlOffsets(data.rlCategoryOffsets)
+        });
+      }
+    }
+    if (typeof data.rlDistilledRules === "string" && data.rlDistilledRules.trim()) {
+      ensureKvHydrated();
+      if (!currentSettings.rlDistilledRules.trim()) {
+        await saveSettings({ rlDistilledRules: data.rlDistilledRules.trim() });
       }
     }
     return { blacklistAdded, whitelistAdded };
@@ -1983,6 +2152,17 @@ ${tweet.author.displayName || ""}`)) {
         source: "whitelist",
         evaluatedAt: now
       };
+    }
+    if (!blacklistEntry) {
+      const earlyCached = getCachedDecision(tweet.tweetId);
+      if (earlyCached && earlyCached.source === "user_feedback") {
+        const aiCatDisabled = earlyCached.blocked && (earlyCached.category === "direct_abuse" || earlyCached.category === "propaganda_troll" || earlyCached.category === "ai_slop") && !settings.categories[earlyCached.category];
+        if (!aiCatDisabled) {
+          return {
+            ...earlyCached
+          };
+        }
+      }
     }
     if (settings.categories.elon_ads && detectElonAd(tweet)) {
       return {
@@ -2725,6 +2905,381 @@ ${tweet.author.displayName || ""}`)) {
       return null;
     }
   }
+  const RL_FP_THRESHOLD_STEP = 0.03;
+  const RL_FN_THRESHOLD_STEP = -0.025;
+  const MIN_CATEGORY_OFFSET = -0.18;
+  const MAX_CATEGORY_OFFSET = 0.22;
+  const MIN_EFFECTIVE_THRESHOLD = 0.35;
+  const MAX_EFFECTIVE_THRESHOLD = 0.93;
+  const GEMINI_INTERACTIONS_ENDPOINT$1 = "https://generativelanguage.googleapis.com/v1beta/interactions";
+  const GEMINI_DISTILL_MODEL = "gemini-4-hydrogen";
+  const GEMINI_INTERACTIONS_API_REVISION$1 = "2026-05-20";
+  const OPENROUTER_CHAT_ENDPOINT$2 = "https://openrouter.ai/api/v1/chat/completions";
+  const DEFAULT_OPENROUTER_DISTILL_MODEL = "google/gemini-3.5-flash-lite";
+  const CATEGORY_REASON_LABELS = {
+    direct_abuse: "直球辱骂/人身攻击",
+    propaganda_troll: "疑似网评员/极端话术",
+    ai_slop: "疑似 AI 生成废话"
+  };
+  const IRONY_CUE_REGEX = /(?:反讽|高级黑|狗头|乐了|绷不住|笑死|幽默|纯路人|一眼丁真|赢麻了|遥遥领先|太对了哥|\/s\b)/i;
+  const QUOTE_CUE_REGEX = /[“”「」『』"]/;
+  function isAiViolationCategory(cat) {
+    return cat === "direct_abuse" || cat === "propaganda_troll" || cat === "ai_slop";
+  }
+  function clampCategoryOffset(value) {
+    if (!Number.isFinite(value)) return 0;
+    return Number(Math.min(MAX_CATEGORY_OFFSET, Math.max(MIN_CATEGORY_OFFSET, value)).toFixed(4));
+  }
+  function getEffectiveCategoryThreshold(baseThreshold, category, settings) {
+    var _a;
+    if (!settings.rlEnabled || !settings.rlAutoThreshold) {
+      return baseThreshold;
+    }
+    const rawOffset = ((_a = settings.rlCategoryOffsets) == null ? void 0 : _a[category]) ?? 0;
+    const offset = clampCategoryOffset(rawOffset);
+    const adjusted = baseThreshold + offset;
+    return Number(
+      Math.min(MAX_EFFECTIVE_THRESHOLD, Math.max(MIN_EFFECTIVE_THRESHOLD, adjusted)).toFixed(4)
+    );
+  }
+  function extractSimilarityTokens(text) {
+    const tokens = /* @__PURE__ */ new Set();
+    const raw = (text || "").trim();
+    if (!raw) return tokens;
+    if (QUOTE_CUE_REGEX.test(raw)) {
+      tokens.add("__quote__");
+    }
+    if (IRONY_CUE_REGEX.test(raw)) {
+      tokens.add("__irony_cue__");
+    }
+    if (/[?？]/.test(raw)) {
+      tokens.add("__question__");
+    }
+    const cleaned = raw.replace(/https?:\/\/\S+/gi, " ").replace(/@[a-zA-Z0-9_]{1,30}/g, " ").toLowerCase();
+    const asciiWords = cleaned.match(/[a-z0-9]{2,}/g) ?? [];
+    for (const w of asciiWords) {
+      tokens.add(w);
+    }
+    const cjkRuns = cleaned.match(/[\u4e00-\u9fff]+/g) ?? [];
+    for (const run of cjkRuns) {
+      if (run.length === 1) {
+        tokens.add(run);
+        continue;
+      }
+      for (let i = 0; i < run.length - 1; i++) {
+        tokens.add(run.slice(i, i + 2));
+      }
+    }
+    return tokens;
+  }
+  function diceSimilarity(a, b) {
+    if (a.size === 0 || b.size === 0) return 0;
+    let overlap = 0;
+    for (const tok of a) {
+      if (b.has(tok)) overlap += 1;
+    }
+    return 2 * overlap / (a.size + b.size);
+  }
+  function selectRelevantFeedbackForBatch(items, entries, maxTotal = 8) {
+    if (!entries || entries.length === 0 || !items || items.length === 0 || maxTotal <= 0) {
+      return [];
+    }
+    const queryTokenSets = items.map(
+      ({ tweet, context }) => extractSimilarityTokens(
+        `${tweet.text} ${tweet.quotedText || ""} ${context.rootTweetText || ""} ${context.parentTweetText || ""}`
+      )
+    );
+    const now = Date.now();
+    const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1e3;
+    const scored = entries.map((entry) => {
+      const entryTokens = extractSimilarityTokens(
+        `${entry.tweetText} ${entry.contextText || ""}`
+      );
+      let maxSim = 0;
+      for (const qSet of queryTokenSets) {
+        const sim = diceSimilarity(qSet, entryTokens);
+        if (sim > maxSim) maxSim = sim;
+      }
+      const ageMs = Math.max(0, now - (entry.createdAt || now));
+      const recencyBonus = Math.exp(-ageMs / THIRTY_DAYS_MS) * 0.12;
+      const score = maxSim + recencyBonus;
+      return { entry, score };
+    });
+    scored.sort((a, b) => b.score - a.score);
+    const allowCap = Math.min(5, Math.ceil(maxTotal * 5 / 8));
+    const blockCap = Math.max(1, maxTotal - allowCap);
+    const pickedAllow = [];
+    const pickedBlock = [];
+    const remainder = [];
+    for (const { entry } of scored) {
+      if (entry.verdict === "allow") {
+        if (pickedAllow.length < allowCap) {
+          pickedAllow.push(entry);
+        } else {
+          remainder.push(entry);
+        }
+      } else if (pickedBlock.length < blockCap) {
+        pickedBlock.push(entry);
+      } else {
+        remainder.push(entry);
+      }
+    }
+    const combined = [...pickedAllow, ...pickedBlock];
+    for (const extra of remainder) {
+      if (combined.length >= maxTotal) break;
+      combined.push(extra);
+    }
+    return combined.slice(0, maxTotal);
+  }
+  function buildContextSummary(tweet, context) {
+    const raw = (context.parentTweetText || context.rootTweetText || tweet.quotedText || "").trim();
+    return raw ? raw.slice(0, 180) : void 0;
+  }
+  async function recordFalsePositiveFeedback(tweet, context, decision) {
+    const settings = getSettings();
+    const contextText = buildContextSummary(tweet, context);
+    await addRlFeedbackEntry({
+      id: `fp_${tweet.tweetId}`,
+      tweetText: tweet.text,
+      ...contextText ? { contextText } : {},
+      ...tweet.author.screenName ? { authorHandle: `@${tweet.author.screenName.replace(/^@+/, "")}` } : {},
+      verdict: "allow",
+      originalCategory: decision.category,
+      targetCategory: "normal_or_irony",
+      createdAt: Date.now()
+    });
+    let offsetDelta = 0;
+    let nextOffsets = { ...settings.rlCategoryOffsets };
+    if (settings.rlEnabled && settings.rlAutoThreshold && isAiViolationCategory(decision.category)) {
+      const prev = nextOffsets[decision.category] ?? 0;
+      const updated = clampCategoryOffset(prev + RL_FP_THRESHOLD_STEP);
+      offsetDelta = Number((updated - prev).toFixed(4));
+      nextOffsets = {
+        ...nextOffsets,
+        [decision.category]: updated
+      };
+      await saveSettings({ rlCategoryOffsets: nextOffsets });
+    }
+    const unblacklisted = await revertStrikeOnFalsePositive(tweet.author);
+    await setCachedDecision({
+      tweetId: tweet.tweetId,
+      blocked: false,
+      category: "normal_or_irony",
+      reasonLabel: "已纠错放行",
+      confidence: 1,
+      source: "user_feedback",
+      evaluatedAt: Date.now()
+    });
+    return { offsetDelta, unblacklisted, nextOffsets };
+  }
+  async function recordFalseNegativeFeedback(tweet, context, targetCategory) {
+    const settings = getSettings();
+    const contextText = buildContextSummary(tweet, context);
+    const reasonLabel = `${CATEGORY_REASON_LABELS[targetCategory]} (人工标注)`;
+    await addRlFeedbackEntry({
+      id: `fn_${tweet.tweetId}`,
+      tweetText: tweet.text,
+      ...contextText ? { contextText } : {},
+      ...tweet.author.screenName ? { authorHandle: `@${tweet.author.screenName.replace(/^@+/, "")}` } : {},
+      verdict: "block",
+      targetCategory,
+      createdAt: Date.now()
+    });
+    let offsetDelta = 0;
+    let nextOffsets = { ...settings.rlCategoryOffsets };
+    if (settings.rlEnabled && settings.rlAutoThreshold) {
+      const prev = nextOffsets[targetCategory] ?? 0;
+      const updated = clampCategoryOffset(prev + RL_FN_THRESHOLD_STEP);
+      offsetDelta = Number((updated - prev).toFixed(4));
+      nextOffsets = {
+        ...nextOffsets,
+        [targetCategory]: updated
+      };
+      await saveSettings({ rlCategoryOffsets: nextOffsets });
+    }
+    const decision = {
+      tweetId: tweet.tweetId,
+      blocked: true,
+      category: targetCategory,
+      reasonLabel,
+      confidence: 1,
+      source: "user_feedback",
+      evaluatedAt: Date.now()
+    };
+    await setCachedDecision(decision);
+    const autoBlacklisted = await recordViolationAndMaybeBlacklist(tweet.author, reasonLabel, 0.95);
+    return { decision, autoBlacklisted, offsetDelta, nextOffsets };
+  }
+  function extractInteractionPlainText(resp) {
+    var _a, _b, _c, _d, _e, _f, _g;
+    if (typeof resp.output_text === "string" && resp.output_text.trim()) {
+      return resp.output_text.trim();
+    }
+    if (Array.isArray(resp.outputs)) {
+      for (let i = resp.outputs.length - 1; i >= 0; i--) {
+        const text = (_a = resp.outputs[i]) == null ? void 0 : _a.text;
+        if (typeof text === "string" && text.trim()) {
+          return text.trim();
+        }
+      }
+    }
+    if (Array.isArray(resp.steps)) {
+      for (let i = resp.steps.length - 1; i >= 0; i--) {
+        const step = resp.steps[i];
+        if (Array.isArray(step == null ? void 0 : step.content)) {
+          for (let j = step.content.length - 1; j >= 0; j--) {
+            const text = (_b = step.content[j]) == null ? void 0 : _b.text;
+            if (typeof text === "string" && text.trim()) {
+              return text.trim();
+            }
+          }
+        }
+      }
+    }
+    const candText = (_g = (_f = (_e = (_d = (_c = resp.candidates) == null ? void 0 : _c[0]) == null ? void 0 : _d.content) == null ? void 0 : _e.parts) == null ? void 0 : _f[0]) == null ? void 0 : _g.text;
+    return typeof candText === "string" ? candText.trim() : "";
+  }
+  function normalizeDistilledRules(raw) {
+    const lines = raw.replace(/\r/g, "").split("\n").map((line) => line.trim()).filter(Boolean).map((line) => line.startsWith("-") || line.startsWith("•") ? `- ${line.replace(/^[-•]\s*/, "")}` : `- ${line.replace(/^\d+[.)]\s*/, "")}`).slice(0, 6);
+    const joined = lines.join("\n");
+    return joined.length > 420 ? `${joined.slice(0, 417)}...` : joined;
+  }
+  function synthesizeLocalFallbackRules(entries) {
+    const allows = entries.filter((e) => e.verdict === "allow");
+    const blocks = entries.filter((e) => e.verdict === "block");
+    const lines = [];
+    if (allows.length > 0) {
+      const sampleQuotes = allows.slice(0, 3).map((e) => `「${e.tweetText.slice(0, 22)}${e.tweetText.length > 22 ? "…" : ""}」`).join(tr("、", ", "));
+      lines.push(
+        tr(
+          `- 【降低误拦优先】用户已标记 ${allows.length} 条误拦放行样本（如 ${sampleQuotes}）。遇到类似反讽、玩梗、引用批驳或正常吐槽，请判定为 normal_or_irony。`,
+          `- [Minimize false positives] User marked ${allows.length} false-positive allow examples (${sampleQuotes}). Classify similar irony, memes, critical quotes, or casual remarks as normal_or_irony.`
+        )
+      );
+    }
+    const fpByCat = /* @__PURE__ */ new Map();
+    for (const e of allows) {
+      if (isAiViolationCategory(e.originalCategory)) {
+        fpByCat.set(e.originalCategory, (fpByCat.get(e.originalCategory) ?? 0) + 1);
+      }
+    }
+    const catEnMap = {
+      direct_abuse: "Direct abuse / personal attack",
+      propaganda_troll: "Paid troll / extremist talking points",
+      ai_slop: "AI-generated slop"
+    };
+    for (const [cat, count] of fpByCat.entries()) {
+      const label = CATEGORY_REASON_LABELS[cat];
+      const enLabel = catEnMap[cat];
+      lines.push(
+        tr(
+          `- 谨慎判定「${label}」（已有 ${count} 次误伤反馈），语境存疑时一律放行。`,
+          `- Be conservative before flagging "${enLabel}" (${count} false-positive corrections); allow when context is ambiguous.`
+        )
+      );
+    }
+    if (blocks.length > 0) {
+      const sampleBlocks = blocks.slice(0, 3).map((e) => `「${e.tweetText.slice(0, 22)}${e.tweetText.length > 22 ? "…" : ""}」`).join(tr("、", ", "));
+      lines.push(
+        tr(
+          `- 【补足漏拦召回】用户已标注 ${blocks.length} 条应拦未拦样本（如 ${sampleBlocks}）。再次识别到同类表达或话术特征时应予以拦截。`,
+          `- [Recall on missed posts] User flagged ${blocks.length} missed replies (${sampleBlocks}); block posts sharing those patterns.`
+        )
+      );
+    }
+    return normalizeDistilledRules(lines.join("\n"));
+  }
+  async function distillPersonalPolicyRules(entries, settings) {
+    var _a, _b, _c, _d, _e;
+    if (!entries || entries.length === 0) {
+      throw new Error(
+        tr(
+          "请先通过「纠错放行」或「补拦」收集至少 1 条反馈样本",
+          'Collect at least 1 feedback sample via "False positive" or "Flag" first'
+        )
+      );
+    }
+    const recent = [...entries].sort((a, b) => b.createdAt - a.createdAt).slice(0, 30).map((e, idx) => ({
+      idx: idx + 1,
+      userDecision: e.verdict === "allow" ? "SHOULD_ALLOW (误判放行)" : `SHOULD_BLOCK:${e.targetCategory} (漏判拦截)`,
+      originalAiCategory: e.originalCategory ?? null,
+      text: e.tweetText,
+      context: e.contextText ?? null
+    }));
+    const isEn = getUiLanguage() === "en";
+    const prompt = isEn ? [
+      "You are a preference policy distiller for X Comment Shield.",
+      "Summarize the user corrections below (SHOULD_ALLOW = false positive on normal discussion/irony/memes; SHOULD_BLOCK = missed violation) into 3-6 concise bullet rules in English to guide future AI moderation (prioritize preventing false positives).",
+      "Requirements:",
+      '1. Output ONLY plain bullet lines starting with "- " (no titles or code fences).',
+      "2. Stay under 400 characters.",
+      "3. Clearly capture tolerance boundaries (irony, critical quoting, jokes) and block criteria.",
+      "",
+      JSON.stringify(recent, null, 2)
+    ].join("\n") : [
+      "你是 X (Twitter) 评论净化助手的偏好强化学习策略提炼器。",
+      "请根据以下用户的纠错教学样本（SHOULD_ALLOW 表示此前误伤了用户不想屏蔽的正常讨论/反讽/玩梗；SHOULD_BLOCK 表示漏判），总结出 3～6 条简明扼要的中文「个人专属判别边界准则」，用于指导后续 AI 审核分类模型（重点防止误伤）。",
+      "要求：",
+      "1. 只输出 `- ` 开头的纯文本列表项，不要输出标题、解释或 Markdown 代码块；",
+      "2. 总字数严格控制在 400 字以内；",
+      "3. 准确描述用户的容忍边界（例如反讽、引用批评、吐槽、梗句）与禁止边界。",
+      "",
+      JSON.stringify(recent, null, 2)
+    ].join("\n");
+    let distilledText = "";
+    if (settings.provider === "gemini" && ((_a = settings.geminiApiKey) == null ? void 0 : _a.trim())) {
+      const resp = await httpPostJson(
+        GEMINI_INTERACTIONS_ENDPOINT$1,
+        {
+          model: GEMINI_DISTILL_MODEL,
+          store: false,
+          generation_config: {
+            thinking_level: "low"
+          },
+          input: [
+            {
+              type: "text",
+              text: prompt
+            }
+          ]
+        },
+        {
+          "x-goog-api-key": settings.geminiApiKey.trim(),
+          "Content-Type": "application/json",
+          "Api-Revision": GEMINI_INTERACTIONS_API_REVISION$1
+        },
+        3e4
+      );
+      distilledText = extractInteractionPlainText(resp);
+    } else if (settings.provider === "openrouter" && ((_b = settings.openrouterApiKey) == null ? void 0 : _b.trim())) {
+      const model = (settings.openrouterFilterModel || "").trim() || DEFAULT_OPENROUTER_DISTILL_MODEL;
+      const resp = await httpPostJson(
+        OPENROUTER_CHAT_ENDPOINT$2,
+        {
+          model,
+          temperature: 0.1,
+          max_tokens: 512,
+          messages: [{ role: "user", content: prompt }]
+        },
+        {
+          Authorization: `Bearer ${settings.openrouterApiKey.trim()}`,
+          "Content-Type": "application/json",
+          "HTTP-Referer": "https://x.com",
+          "X-Title": "X Comment Shield"
+        },
+        25e3
+      );
+      distilledText = (((_e = (_d = (_c = resp == null ? void 0 : resp.choices) == null ? void 0 : _c[0]) == null ? void 0 : _d.message) == null ? void 0 : _e.content) || "").trim();
+    } else {
+      distilledText = synthesizeLocalFallbackRules(entries);
+    }
+    const normalized = normalizeDistilledRules(distilledText) || synthesizeLocalFallbackRules(entries);
+    await saveSettings({
+      rlDistilledRules: normalized,
+      rlLastDistilledAt: Date.now()
+    });
+    return normalized;
+  }
   const GEMINI_DECISIONS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions";
   const GEMINI_DECISION_MODEL = "gemini-decision-1";
   const JEV_ENDPOINT = "https://api.typesafe.ai/v1/systemone";
@@ -2785,7 +3340,18 @@ ${tweet.author.displayName || ""}`)) {
     if (!Number.isFinite(num)) return 0;
     return Math.min(1, Math.max(0, num));
   }
-  function buildBatchInputPayload(items) {
+  function buildBatchPreferenceMemory(items) {
+    var _a;
+    const sampleSettings = (_a = items[0]) == null ? void 0 : _a.settings;
+    if (!(sampleSettings == null ? void 0 : sampleSettings.rlEnabled)) {
+      return { distilledRules: "", fewShotExamples: [] };
+    }
+    const distilledRules = (sampleSettings.rlDistilledRules || "").trim();
+    const entries = getRlFeedbackEntries();
+    const fewShotExamples = entries.length > 0 ? selectRelevantFeedbackForBatch(items, entries, 8) : [];
+    return { distilledRules, fewShotExamples };
+  }
+  function buildBatchInputPayload(items, memory) {
     const comments = items.map(({ tweet, context }) => ({
       tweetId: tweet.tweetId,
       text: tweet.text,
@@ -2806,19 +3372,33 @@ ${tweet.author.displayName || ""}`)) {
         defaultAvatar: Boolean(tweet.author.defaultAvatar)
       }
     }));
-    return JSON.stringify(
-      {
-        task: "X (Twitter) reply semantic moderation batch with irony/sarcasm protection",
-        comments
-      },
-      null,
-      2
-    );
+    const payload = {
+      task: "X (Twitter) reply semantic moderation batch with irony/sarcasm protection",
+      comments
+    };
+    if (memory.distilledRules || memory.fewShotExamples.length > 0) {
+      payload.userPreferenceMemory = {
+        ...memory.distilledRules ? { personalRules: memory.distilledRules } : {},
+        ...memory.fewShotExamples.length > 0 ? {
+          userCorrectedExamples: memory.fewShotExamples.map((ex) => ({
+            text: ex.tweetText,
+            context: ex.contextText ?? null,
+            expectedCategory: ex.targetCategory,
+            userVerdict: ex.verdict === "allow" ? "ALLOW (false positive reported by user)" : `BLOCK (${ex.targetCategory} missed-block reported by user)`
+          }))
+        } : {}
+      };
+    }
+    return JSON.stringify(payload, null, 2);
   }
-  function buildQuestionInstructions(tweetId) {
-    return `Evaluate comment tweetId=${tweetId} in reply to its rootTweetText / parentTweetText. Classify it into one category. CRITICAL RULE: Distinguish irony, sarcasm, counter-mockery, or quoting toxic/propaganda speech to criticize it (反讽/高级黑/引用批评) — those MUST be classified as 'normal_or_irony', NOT blocked.`;
+  function buildQuestionInstructions(tweetId, memory) {
+    const base = `Evaluate comment tweetId=${tweetId} in reply to its rootTweetText / parentTweetText. Classify it into one category. CRITICAL RULE: Distinguish irony, sarcasm, counter-mockery, or quoting toxic/propaganda speech to criticize it (反讽/高级黑/引用批评) — those MUST be classified as 'normal_or_irony', NOT blocked.`;
+    if (!memory.distilledRules && memory.fewShotExamples.length === 0) {
+      return base;
+    }
+    return `${base} STRICTLY honor input.userPreferenceMemory (personalRules and userCorrectedExamples): if a comment resembles user-corrected ALLOW examples (normal discussions, jokes, memes, or sarcasm), classify it as 'normal_or_irony'.`;
   }
-  function buildChoiceQuestions(items) {
+  function buildChoiceQuestions(items, memory) {
     const questions = {};
     const keyToItem = /* @__PURE__ */ new Map();
     items.forEach((item, idx) => {
@@ -2829,7 +3409,7 @@ ${tweet.author.displayName || ""}`)) {
       keyToItem.set(qKey, item);
       questions[qKey] = {
         type: "choice",
-        instructions: buildQuestionInstructions(item.tweet.tweetId),
+        instructions: buildQuestionInstructions(item.tweet.tweetId, memory),
         criteria: { ...CHOICE_CRITERIA }
       };
     });
@@ -2892,46 +3472,52 @@ ${tweet.author.displayName || ""}`)) {
         evaluatedAt: now
       };
     }
-    const threshold = STRICTNESS_THRESHOLDS[settings.strictness] ?? STRICTNESS_THRESHOLDS.standard;
+    const baseThreshold = STRICTNESS_THRESHOLDS[settings.strictness] ?? STRICTNESS_THRESHOLDS.standard;
     const { probs, hasExplicitProbs } = extractProbabilitiesMap(rawAnswer);
-    let topCat = enabledCats[0];
-    let topProb = probs[topCat] ?? 0;
     let enabledViolationSum = 0;
     for (const cat of enabledCats) {
-      const p = probs[cat] ?? 0;
-      enabledViolationSum += p;
-      if (p > topProb) {
-        topProb = p;
-        topCat = cat;
-      }
+      enabledViolationSum += probs[cat] ?? 0;
     }
     const allThreeEnabled = enabledCats.length === AI_VIOLATION_CATEGORIES.length;
     const nonNormalProb = 1 - probs.normal_or_irony;
     const effectiveViolationScore = allThreeEnabled ? Math.max(enabledViolationSum, nonNormalProb) : enabledViolationSum;
-    const rawConfidence = clampProb(rawAnswer.confidence ?? topProb);
-    const hitByProbabilities = hasExplicitProbs && effectiveViolationScore >= threshold && topProb >= threshold * 0.75;
-    const hitByDirectChoice = rawAnswer.choice === topCat && rawConfidence >= threshold && (!hasExplicitProbs || topProb >= threshold * 0.75);
-    if (hitByProbabilities || hitByDirectChoice) {
+    const rawConfidence = clampProb(rawAnswer.confidence ?? 0);
+    let winningCat = null;
+    let winningProb = -1;
+    for (const cat of enabledCats) {
+      const p = probs[cat] ?? 0;
+      const catThreshold = getEffectiveCategoryThreshold(baseThreshold, cat, settings);
+      const hitByProbabilities = hasExplicitProbs && effectiveViolationScore >= catThreshold && p >= catThreshold * 0.75;
+      const hitByDirectChoice = rawAnswer.choice === cat && rawConfidence >= catThreshold && (!hasExplicitProbs || p >= catThreshold * 0.75);
+      if ((hitByProbabilities || hitByDirectChoice) && p > winningProb) {
+        winningProb = p;
+        winningCat = cat;
+      }
+    }
+    if (winningCat) {
       const finalConfidence = Number(
-        (hasExplicitProbs ? topProb : rawConfidence).toFixed(4)
+        (hasExplicitProbs ? probs[winningCat] : rawConfidence).toFixed(4)
       );
       return {
         tweetId,
         blocked: true,
-        category: topCat,
-        reasonLabel: VIOLATION_REASON_LABELS[topCat],
+        category: winningCat,
+        reasonLabel: VIOLATION_REASON_LABELS[winningCat],
         confidence: finalConfidence,
         source: "ai",
         evaluatedAt: now
       };
     }
+    const fallbackConf = clampProb(
+      rawAnswer.confidence ?? probs[enabledCats[0]] ?? 0
+    );
     return {
       tweetId,
       blocked: false,
       category: "normal_or_irony",
       reasonLabel: "正常讨论/反讽豁免",
       confidence: Number(
-        (hasExplicitProbs ? probs.normal_or_irony : rawAnswer.choice === "normal_or_irony" ? rawConfidence : Math.max(0, 1 - rawConfidence)).toFixed(4)
+        (hasExplicitProbs ? probs.normal_or_irony : rawAnswer.choice === "normal_or_irony" ? fallbackConf : Math.max(0, 1 - fallbackConf)).toFixed(4)
       ),
       source: "ai",
       evaluatedAt: now
@@ -2972,8 +3558,9 @@ ${tweet.author.displayName || ""}`)) {
     return null;
   }
   async function runGeminiDecisionsBatch(items, apiKey) {
-    const input = buildBatchInputPayload(items);
-    const { questions, keyToItem } = buildChoiceQuestions(items);
+    const memory = buildBatchPreferenceMemory(items);
+    const input = buildBatchInputPayload(items, memory);
+    const { questions, keyToItem } = buildChoiceQuestions(items, memory);
     const response = await httpPostJson(
       GEMINI_DECISIONS_ENDPOINT,
       {
@@ -2999,8 +3586,9 @@ ${tweet.author.displayName || ""}`)) {
     return results;
   }
   async function runJevDecisionsBatch(items, apiKey) {
-    const input = buildBatchInputPayload(items);
-    const { questions, keyToItem } = buildChoiceQuestions(items);
+    const memory = buildBatchPreferenceMemory(items);
+    const input = buildBatchInputPayload(items, memory);
+    const { questions, keyToItem } = buildChoiceQuestions(items, memory);
     const response = await httpPostJson(
       JEV_ENDPOINT,
       {
@@ -3026,10 +3614,11 @@ ${tweet.author.displayName || ""}`)) {
   }
   async function runOpenRouterBatch(items, apiKey, filterModel) {
     var _a, _b, _c;
-    const input = buildBatchInputPayload(items);
-    const { keyToItem } = buildChoiceQuestions(items);
+    const memory = buildBatchPreferenceMemory(items);
+    const input = buildBatchInputPayload(items, memory);
+    const { keyToItem } = buildChoiceQuestions(items, memory);
     const expectedKeys = Array.from(keyToItem.keys());
-    const systemPrompt = [
+    const systemLines = [
       "You are a high-precision semantic comment moderator for X (Twitter).",
       'Classify each candidate comment into EXACTLY ONE category: "normal_or_irony", "direct_abuse", "propaganda_troll", or "ai_slop".',
       'CRITICAL RULE: Distinguish irony, sarcasm, counter-mockery, or quoting toxic/propaganda speech to criticize it (反讽/高级黑/引用批评) — those MUST be classified as "normal_or_irony", NOT blocked.',
@@ -3037,9 +3626,23 @@ ${tweet.author.displayName || ""}`)) {
       `- ai_slop: ${CHOICE_CRITERIA.ai_slop}`,
       `- direct_abuse: ${CHOICE_CRITERIA.direct_abuse}`,
       `- normal_or_irony: ${CHOICE_CRITERIA.normal_or_irony}`,
-      `- propaganda_troll: ${CHOICE_CRITERIA.propaganda_troll}`,
+      `- propaganda_troll: ${CHOICE_CRITERIA.propaganda_troll}`
+    ];
+    if (memory.distilledRules) {
+      systemLines.push(
+        "USER PERSONAL POLICY RULES (highest priority for this user):",
+        memory.distilledRules
+      );
+    }
+    if (memory.fewShotExamples.length > 0) {
+      systemLines.push(
+        "Follow the user-corrected examples inside input.userPreferenceMemory.userCorrectedExamples carefully, especially ALLOW examples to avoid false positives."
+      );
+    }
+    systemLines.push(
       `Return strict JSON with structure: { "answers": { "<questionKey>": { "choice": "<category>", "confidence": 0.0-1.0, "probabilities": { "ai_slop": 0.0, "direct_abuse": 0.0, "normal_or_irony": 0.0, "propaganda_troll": 0.0 } } } } for keys: ${expectedKeys.join(", ")}.`
-    ].join("\n");
+    );
+    const systemPrompt = systemLines.join("\n");
     const response = await httpPostJson(
       OPENROUTER_CHAT_ENDPOINT$1,
       {
@@ -3315,7 +3918,9 @@ ${tweet.author.displayName || ""}`)) {
     plus: '<line x1="12" y1="5.5" x2="12" y2="18.5"/><line x1="5.5" y1="12" x2="18.5" y2="12"/>',
     minus: '<line x1="5.5" y1="12" x2="18.5" y2="12"/>',
     chevronRight: '<polyline points="9.25 6.5 14.75 12 9.25 17.5"/>',
-    search: '<circle cx="11" cy="11" r="6.5"/><line x1="15.8" y1="15.8" x2="20" y2="20"/>'
+    search: '<circle cx="11" cy="11" r="6.5"/><line x1="15.8" y1="15.8" x2="20" y2="20"/>',
+    spark: '<path d="M12 3.25l1.9 4.85 4.85 1.9-4.85 1.9L12 16.75l-1.9-4.85-4.85-1.9 4.85-1.9L12 3.25z"/><path d="M18.25 15.5l.75 1.75 1.75.75-1.75.75-.75 1.75-.75-1.75-1.75-.75 1.75-.75.75-1.75z"/>',
+    flag: '<path d="M5.5 20V4.75"/><path d="M5.5 5.25h10.25l-1.85 3.6 1.85 3.6H5.5"/>'
   };
   function getIconSvg(name, size = 16) {
     const paths = ICON_PATHS[name];
@@ -3598,6 +4203,11 @@ ${tweet.author.displayName || ""}`)) {
       color: #38bdf8 !important;
     }
 
+    .xshield-action-btn[data-kind="rl-false-positive"]:hover {
+      background: rgba(56, 189, 248, 0.2) !important;
+      color: #38bdf8 !important;
+    }
+
     .xshield-action-btn[data-kind="whitelist"]:hover {
       background: rgba(16, 185, 129, 0.18) !important;
       color: #10b981 !important;
@@ -3760,11 +4370,12 @@ ${tweet.author.displayName || ""}`)) {
     article.appendChild(badge);
   }
   function clearGlassMask(article) {
-    var _a, _b, _c;
+    var _a, _b, _c, _d;
     article.classList.remove("xshield-blurred");
     (_a = article.querySelector('[data-xshield-ui="mask-overlay"]')) == null ? void 0 : _a.remove();
     (_b = article.querySelector('[data-xshield-ui="reveal-bar"]')) == null ? void 0 : _b.remove();
     (_c = article.querySelector('[data-xshield-ui="pending-badge"]')) == null ? void 0 : _c.remove();
+    (_d = article.querySelector('[data-xshield-ui="teach-card"]')) == null ? void 0 : _d.remove();
   }
   function getConfidenceText(decision) {
     const showPct = decision.confidence > 0 && (decision.source === "ai" || decision.confidence < 0.999);
@@ -3800,6 +4411,7 @@ ${tweet.author.displayName || ""}`)) {
     pill.appendChild(viewCue);
   }
   function applyGlassMask(article, tweet, decision) {
+    var _a;
     ensurePageStyles();
     syncArticleTweetId(article, tweet.tweetId);
     setPendingBadge(article, false);
@@ -3815,6 +4427,8 @@ ${tweet.author.displayName || ""}`)) {
     existingOverlay == null ? void 0 : existingOverlay.remove();
     existingRevealBar == null ? void 0 : existingRevealBar.remove();
     article.classList.add("xshield-blurred");
+    (_a = article.querySelector('[data-xshield-ui="teach-card"]')) == null ? void 0 : _a.remove();
+    article.querySelectorAll("[data-xshield-teach-btn-wrap], [data-xshield-teach-btn]").forEach((el) => el.remove());
     const overlay = document.createElement("div");
     overlay.setAttribute("data-xshield-ui", "mask-overlay");
     overlay.setAttribute("data-for-tweet", tweet.tweetId);
@@ -3837,12 +4451,27 @@ ${tweet.author.displayName || ""}`)) {
     const collapseTxt = document.createElement("span");
     collapseTxt.textContent = tr("收起", "Hide");
     collapseBtn.append(createIconElement("eyeOff", 12), collapseTxt);
+    const fpTeachBtn = document.createElement("button");
+    fpTeachBtn.type = "button";
+    fpTeachBtn.className = "xshield-action-btn";
+    fpTeachBtn.setAttribute("data-kind", "rl-false-positive");
+    fpTeachBtn.title = tr(
+      "标记为误拦并放行，用于校准分类阈值与偏好模型（不自动加白作者账号）",
+      "Mark as false positive, allow this reply, and calibrate preference model (without whitelisting the author)"
+    );
+    const fpTxt = document.createElement("span");
+    fpTxt.textContent = tr("纠错放行", "False positive");
+    fpTeachBtn.append(createIconElement("spark", 12), fpTxt);
     const whitelistBtn = document.createElement("button");
     whitelistBtn.type = "button";
     whitelistBtn.className = "xshield-action-btn";
     whitelistBtn.setAttribute("data-kind", "whitelist");
+    whitelistBtn.title = tr(
+      "放行此评论并将该作者加入永久信任白名单",
+      "Allow and add this author to your permanent trusted whitelist"
+    );
     const wlTxt = document.createElement("span");
-    wlTxt.textContent = tr("误判放行", "Not abuse · allow");
+    wlTxt.textContent = tr("信任作者", "Trust author");
     whitelistBtn.append(createIconElement("check", 12), wlTxt);
     const blacklistBtn = document.createElement("button");
     blacklistBtn.type = "button";
@@ -3851,7 +4480,7 @@ ${tweet.author.displayName || ""}`)) {
     const blTxt = document.createElement("span");
     blTxt.textContent = tr("永久拉黑", "Block forever");
     blacklistBtn.append(createIconElement("ban", 12), blTxt);
-    revealBar.append(collapseBtn, whitelistBtn, blacklistBtn);
+    revealBar.append(collapseBtn, fpTeachBtn, whitelistBtn, blacklistBtn);
     overlay.addEventListener("click", (event) => {
       event.stopPropagation();
       event.preventDefault();
@@ -3862,6 +4491,7 @@ ${tweet.author.displayName || ""}`)) {
       revealBar.style.display = "inline-flex";
     });
     collapseBtn.addEventListener("click", (event) => {
+      var _a2;
       event.stopPropagation();
       event.preventDefault();
       const currentTheme = detectXTheme();
@@ -3869,6 +4499,37 @@ ${tweet.author.displayName || ""}`)) {
       revealBar.style.display = "none";
       overlay.style.display = "flex";
       article.classList.add("xshield-blurred");
+      (_a2 = article.querySelector('[data-xshield-ui="teach-card"]')) == null ? void 0 : _a2.remove();
+      article.querySelectorAll("[data-xshield-teach-btn-wrap], [data-xshield-teach-btn]").forEach((el) => el.remove());
+    });
+    fpTeachBtn.addEventListener("click", async (event) => {
+      event.stopPropagation();
+      event.preventDefault();
+      try {
+        const ctx = getTweetContext(tweet.tweetId);
+        const { offsetDelta, unblacklisted } = await recordFalsePositiveFeedback(
+          tweet,
+          ctx,
+          decision
+        );
+        clearGlassMask(article);
+        const pctStep = Math.round(offsetDelta * 100);
+        const stepHint = offsetDelta > 0 ? tr(
+          `，同类拦截阈值已上调 +${pctStep}%`,
+          `, category threshold raised +${pctStep}%`
+        ) : "";
+        const unblHint = unblacklisted ? tr("（已解除自动拉黑）", " (auto-blacklist lifted)") : "";
+        showShieldToast(
+          tr(
+            `已标注为误拦并放行${stepHint}${unblHint}`,
+            `Marked as false positive & allowed${stepHint}${unblHint}`
+          )
+        );
+        authorListChangedHandler == null ? void 0 : authorListChangedHandler();
+      } catch (err) {
+        console.warn("[X-Shield] Failed to record false-positive feedback:", err);
+        showShieldToast(tr("纠错记录失败，请重试", "Could not record feedback, please try again"));
+      }
     });
     whitelistBtn.addEventListener("click", async (event) => {
       event.stopPropagation();
@@ -3876,6 +4537,8 @@ ${tweet.author.displayName || ""}`)) {
       const { author } = tweet;
       const handleDisplay = author.screenName ? `@${author.screenName}` : author.userId;
       try {
+        const ctx = getTweetContext(tweet.tweetId);
+        await recordFalsePositiveFeedback(tweet, ctx, decision);
         await addWhitelist(author.userId, author.screenName || void 0);
         await removeBlacklist(author.userId);
         if (author.screenName) {
@@ -3891,7 +4554,12 @@ ${tweet.author.displayName || ""}`)) {
           evaluatedAt: Date.now()
         });
         clearGlassMask(article);
-        showShieldToast(tr(`已将 ${handleDisplay} 加入白名单并解除屏蔽`, `Whitelisted ${handleDisplay} and removed the mask`));
+        showShieldToast(
+          tr(
+            `已将 ${handleDisplay} 加入白名单并同步误拦校准偏好`,
+            `Trusted ${handleDisplay} and updated false-positive preferences`
+          )
+        );
         authorListChangedHandler == null ? void 0 : authorListChangedHandler();
       } catch (err) {
         console.warn("[X-Shield] Failed to whitelist user:", err);
@@ -3899,6 +4567,7 @@ ${tweet.author.displayName || ""}`)) {
       }
     });
     blacklistBtn.addEventListener("click", async (event) => {
+      var _a2;
       event.stopPropagation();
       event.preventDefault();
       const { author } = tweet;
@@ -3926,6 +4595,8 @@ ${tweet.author.displayName || ""}`)) {
         revealBar.style.display = "none";
         overlay.style.display = "flex";
         article.classList.add("xshield-blurred");
+        (_a2 = article.querySelector('[data-xshield-ui="teach-card"]')) == null ? void 0 : _a2.remove();
+        article.querySelectorAll("[data-xshield-teach-btn-wrap], [data-xshield-teach-btn]").forEach((el) => el.remove());
         showShieldToast(tr(`已永久拉黑 ${handleDisplay} (ID: ${author.userId})`, `Permanently blocked ${handleDisplay} (ID: ${author.userId})`));
         authorListChangedHandler == null ? void 0 : authorListChangedHandler();
       } catch (err) {
@@ -4786,6 +5457,94 @@ ${tweet.text || "(Image-only tweet)"}
       0% { background-position: 200% 0; }
       100% { background-position: -200% 0; }
     }
+
+    /* Compact Inline Missed-Block RL Teach Bar */
+    .xshield-teach-card {
+      position: relative;
+      margin: 8px 0 4px 0;
+      padding: 10px 13px;
+      border-radius: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      backdrop-filter: blur(16px) saturate(150%);
+      -webkit-backdrop-filter: blur(16px) saturate(150%);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 12px;
+      animation: xshield-card-fade 0.2s cubic-bezier(0.22, 1.15, 0.36, 1);
+    }
+
+    .xshield-teach-card[data-theme="lights-out"] {
+      background: linear-gradient(180deg, rgba(16, 20, 28, 0.9), rgba(10, 13, 19, 0.94));
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: #f1f5f9;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 20px rgba(0, 0, 0, 0.42);
+    }
+
+    .xshield-teach-card[data-theme="dim"] {
+      background: linear-gradient(180deg, rgba(24, 34, 48, 0.92), rgba(16, 24, 35, 0.95));
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #f8fafc;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 20px rgba(0, 0, 0, 0.32);
+    }
+
+    .xshield-teach-card[data-theme="light"] {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(248, 250, 252, 0.98));
+      border: 1px solid rgba(15, 23, 42, 0.09);
+      color: #0b0c10;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 1), 0 4px 16px rgba(15, 23, 42, 0.07);
+    }
+
+    .xshield-teach-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+      color: #38bdf8;
+      white-space: nowrap;
+    }
+
+    .xshield-teach-card[data-theme="light"] .xshield-teach-title {
+      color: #0284c7;
+    }
+
+    .xshield-teach-actions {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .xshield-teach-pill {
+      appearance: none;
+      border: 1px solid rgba(244, 63, 94, 0.34);
+      background: rgba(244, 63, 94, 0.1);
+      color: #fda4af;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+    }
+
+    .xshield-teach-card[data-theme="light"] .xshield-teach-pill {
+      color: #e11d48;
+      background: rgba(244, 63, 94, 0.08);
+    }
+
+    .xshield-teach-pill:hover {
+      background: rgba(244, 63, 94, 0.2);
+      border-color: rgba(244, 63, 94, 0.56);
+      color: #f43f5e;
+    }
+
+    .xshield-teach-pill:active {
+      transform: scale(0.96);
+    }
   `;
     (document.head || document.documentElement).appendChild(style);
   }
@@ -4795,11 +5554,15 @@ ${tweet.text || "(Image-only tweet)"}
     return groups[groups.length - 1];
   }
   function mountCardIntoArticle(article, card, actionGroup) {
-    var _a;
     if (actionGroup && actionGroup.parentElement && article.contains(actionGroup.parentElement)) {
       const groupContainer = actionGroup.parentElement;
-      (_a = groupContainer.parentElement) == null ? void 0 : _a.insertBefore(card, groupContainer);
-      if (card.isConnected) return;
+      if (groupContainer === article) {
+        article.insertBefore(card, actionGroup);
+        if (card.isConnected) return;
+      } else if (groupContainer.parentElement) {
+        groupContainer.parentElement.insertBefore(card, groupContainer);
+        if (card.isConnected) return;
+      }
     }
     const tweetText = article.querySelector('[data-testid="tweetText"]');
     if (tweetText && tweetText.parentElement) {
@@ -5112,6 +5875,138 @@ ${tweet.text || "(Image-only tweet)"}
       event.preventDefault();
       const currentTweet = articleTweetMap.get(article) ?? tweet;
       void triggerFactCheck(article, currentTweet, btn, false);
+    });
+    wrap.appendChild(btn);
+    actionGroup.appendChild(wrap);
+  }
+  const TEACH_CATEGORY_CHOICES = [
+    { key: "direct_abuse", zh: "直球辱骂", en: "Direct abuse" },
+    { key: "propaganda_troll", zh: "网评/极端话术", en: "Paid troll" },
+    { key: "ai_slop", zh: "AI 生成废话", en: "AI slop" }
+  ];
+  function toggleMissedTeachCard(article, tweet, btn, onTaughtBlock) {
+    const existing = article.querySelector('[data-xshield-ui="teach-card"]');
+    if (existing && existing.getAttribute("data-for-tweet") === tweet.tweetId) {
+      existing.remove();
+      btn.setAttribute("data-active", "false");
+      return;
+    }
+    existing == null ? void 0 : existing.remove();
+    const theme = detectXTheme();
+    const card = document.createElement("div");
+    card.setAttribute("data-xshield-ui", "teach-card");
+    card.setAttribute("data-for-tweet", tweet.tweetId);
+    card.setAttribute("data-theme", theme);
+    card.className = "xshield-teach-card";
+    card.addEventListener("click", (e) => e.stopPropagation());
+    const title = document.createElement("div");
+    title.className = "xshield-teach-title";
+    const titleTxt = document.createElement("span");
+    titleTxt.textContent = tr(
+      "漏拦样本标注 · 请选择违规类别：",
+      "Annotate missed reply · select category:"
+    );
+    title.append(createIconElement("spark", 13), titleTxt);
+    const actions = document.createElement("div");
+    actions.className = "xshield-teach-actions";
+    for (const choice of TEACH_CATEGORY_CHOICES) {
+      const pill = document.createElement("button");
+      pill.type = "button";
+      pill.className = "xshield-teach-pill";
+      pill.setAttribute("data-rl-category", choice.key);
+      const label = tr(choice.zh, choice.en);
+      pill.textContent = label;
+      pill.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        const latestTweet = articleTweetMap.get(article) ?? tweet;
+        const ctx = getTweetContext(latestTweet.tweetId);
+        const { decision, autoBlacklisted } = await recordFalseNegativeFeedback(
+          latestTweet,
+          ctx,
+          choice.key
+        );
+        card.remove();
+        btn.setAttribute("data-active", "false");
+        if (onTaughtBlock) {
+          onTaughtBlock(decision);
+        } else {
+          applyGlassMask(article, latestTweet, decision);
+        }
+        const suffix = autoBlacklisted ? tr("，该账号因多次违规已自动拉黑", "; repeat offender auto-blacklisted") : "";
+        showShieldToast(
+          tr(
+            `已标注漏拦样本 (${label}) 并立即屏蔽${suffix}`,
+            `Flagged missed reply (${label}) & masked${suffix}`
+          )
+        );
+      });
+      actions.appendChild(pill);
+    }
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "xshield-fact-ctrl-btn";
+    closeBtn.appendChild(createIconElement("close", 11));
+    closeBtn.title = tr("关闭教学条", "Close teaching bar");
+    closeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      card.remove();
+      btn.setAttribute("data-active", "false");
+    });
+    actions.appendChild(closeBtn);
+    card.append(title, actions);
+    const actionGroup = findMainActionGroup(article);
+    mountCardIntoArticle(article, card, actionGroup);
+    btn.setAttribute("data-active", "true");
+  }
+  function ensureMissedTeachButton(article, tweet, settings, isFocalMainTweet = false, onTaughtBlock) {
+    ensureFactCheckStyles();
+    articleTweetMap.set(article, tweet);
+    const shouldShow = settings.enabled && settings.rlEnabled && settings.showMissedTeachButton && !isFocalMainTweet && !article.classList.contains("xshield-blurred");
+    if (!shouldShow) {
+      article.querySelectorAll('[data-xshield-teach-btn-wrap], [data-xshield-teach-btn], [data-xshield-ui="teach-card"]').forEach((el) => el.remove());
+      return;
+    }
+    const actionGroup = findMainActionGroup(article);
+    if (!actionGroup) return;
+    const theme = detectXTheme();
+    const existingBtn = actionGroup.querySelector("[data-xshield-teach-btn]");
+    if (existingBtn) {
+      existingBtn.setAttribute("data-theme", theme);
+      const card = article.querySelector('[data-xshield-ui="teach-card"]');
+      const isActiveForCurrent = Boolean(card && card.getAttribute("data-for-tweet") === tweet.tweetId);
+      existingBtn.setAttribute("data-active", isActiveForCurrent ? "true" : "false");
+      if (existingBtn.getAttribute("data-lang") !== getUiLanguage()) {
+        existingBtn.setAttribute("data-lang", getUiLanguage());
+        existingBtn.title = tr(
+          "标注漏拦样本：将该内容纳入屏蔽并用于偏好校准",
+          "Flag missed reply: mask and calibrate detection preferences"
+        );
+        const label = existingBtn.querySelector("span:last-child");
+        if (label) label.textContent = tr("补拦", "Flag");
+      }
+      return;
+    }
+    const wrap = document.createElement("div");
+    wrap.className = "xshield-fact-btn-wrap";
+    wrap.setAttribute("data-xshield-teach-btn-wrap", "true");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "xshield-fact-btn";
+    btn.setAttribute("data-xshield-teach-btn", "true");
+    btn.setAttribute("data-theme", theme);
+    btn.setAttribute("data-lang", getUiLanguage());
+    btn.title = tr(
+      "标注漏拦样本：将该内容纳入屏蔽并用于偏好校准",
+      "Flag missed reply: mask and calibrate detection preferences"
+    );
+    btn.innerHTML = `${getIconSvg("flag", 14)}<span>${tr("补拦", "Flag")}</span>`;
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      event.preventDefault();
+      const currentTweet = articleTweetMap.get(article) ?? tweet;
+      toggleMissedTeachCard(article, currentTweet, btn, onTaughtBlock);
     });
     wrap.appendChild(btn);
     actionGroup.appendChild(wrap);
@@ -5826,9 +6721,73 @@ ${tweet.text || "(Image-only tweet)"}
     }
 
     @media (min-width: 681px) and (min-height: 580px) {
-      .modal-body[data-active-tab="lists"] {
+      .modal-body[data-active-tab="lists"],
+      .modal-body[data-active-tab="rl"] {
         overflow-y: hidden;
       }
+    }
+
+    .rl-calib-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .rl-calib-tile {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 8px 11px;
+      border-radius: 12px;
+      background: var(--dg-track);
+      border: 1px solid var(--dg-border);
+      min-width: 0;
+    }
+
+    .rl-calib-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--dg-text);
+    }
+
+    .rl-calib-meta {
+      font-family: var(--dg-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 11px;
+      color: var(--dg-muted);
+    }
+
+    .rl-rules-textarea {
+      flex: 1;
+      min-height: 150px;
+      resize: none;
+      line-height: 1.56;
+    }
+
+    .rl-verdict-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .rl-verdict-pill[data-verdict="allow"] {
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.34);
+      color: #10b981;
+    }
+
+    .rl-verdict-pill[data-verdict="block"] {
+      background: rgba(244, 63, 94, 0.14);
+      border: 1px solid rgba(244, 63, 94, 0.34);
+      color: #f43f5e;
     }
 
     .section-eyebrow {
@@ -6555,6 +7514,7 @@ ${tweet.text || "(Image-only tweet)"}
       .lists-split-grid,
       .sub-input-grid,
       .dual-editor-grid,
+      .rl-calib-grid,
       .stats-grid {
         grid-template-columns: 1fr;
       }
@@ -7186,6 +8146,294 @@ ${tweet.text || "(Image-only tweet)"}
     kwCard.append(kwHeader, kwDesc, kwTextarea);
     editorsGrid.append(wlKwCard, kwCard);
     container.append(topBento, catCard, editorsGrid);
+  }
+  function renderRlTab(container) {
+    var _a;
+    const settings = getSettings();
+    const entries = getRlFeedbackEntries();
+    const baseThresholdMap = {
+      strict: 0.55,
+      standard: 0.68,
+      relaxed: 0.8
+    };
+    const baseThresh = baseThresholdMap[settings.strictness] ?? 0.68;
+    const ctrlCard = document.createElement("div");
+    ctrlCard.className = "card";
+    const ctrlHead = document.createElement("div");
+    ctrlHead.className = "card-title";
+    const countBadge = document.createElement("span");
+    countBadge.className = "tag";
+    const allowCount = entries.filter((e) => e.verdict === "allow").length;
+    const blockCount = entries.filter((e) => e.verdict === "block").length;
+    countBadge.textContent = tr(
+      `样本 ${entries.length} (纠错放行 ${allowCount} / 补拦 ${blockCount})`,
+      `${entries.length} samples (${allowCount} false pos. / ${blockCount} flagged)`
+    );
+    ctrlHead.append(
+      createCardHeading(
+        "spark",
+        tr("偏好强化学习闭环（低误拦优先）", "Preference learning loop (low false-positive priority)")
+      ),
+      countBadge
+    );
+    const switchGrid = document.createElement("div");
+    switchGrid.className = "switch-grid-2col";
+    const rlSwitches = [
+      {
+        title: tr("启用相似案例记忆与偏好学习", "Enable few-shot memory & preference learning"),
+        checked: settings.rlEnabled,
+        onChange: async (v) => {
+          await saveSettings({ rlEnabled: v });
+          showShieldToast(
+            v ? tr("已启用偏好强化学习", "Preference learning enabled") : tr("已暂停偏好强化学习", "Preference learning paused")
+          );
+        }
+      },
+      {
+        title: tr("自动微调分类防误伤灵敏度门槛", "Auto-calibrate per-category sensitivity thresholds"),
+        checked: settings.rlAutoThreshold,
+        onChange: async (v) => {
+          await saveSettings({ rlAutoThreshold: v });
+          showShieldToast(
+            v ? tr("已开启动态门槛校准", "Dynamic threshold calibration on") : tr("已固定使用全局严格度门槛", "Using fixed global strictness threshold")
+          );
+        }
+      },
+      {
+        title: tr("未屏蔽推文底部显示「补拦」标注按钮", 'Show "Flag" feedback button on unmasked posts'),
+        checked: settings.showMissedTeachButton,
+        onChange: async (v) => {
+          await saveSettings({ showMissedTeachButton: v });
+          showShieldToast(
+            v ? tr("已开启推文底部「补拦」标注按钮", 'Post "Flag" feedback button shown') : tr("已隐藏推文底部「补拦」标注按钮", 'Post "Flag" feedback button hidden')
+          );
+        }
+      }
+    ];
+    for (const sw of rlSwitches) {
+      const tile = document.createElement("div");
+      tile.className = "switch-tile";
+      const lbl = document.createElement("div");
+      lbl.className = "row-label";
+      const st = document.createElement("strong");
+      st.textContent = sw.title;
+      lbl.appendChild(st);
+      tile.append(lbl, createSwitch(sw.checked, sw.onChange));
+      switchGrid.appendChild(tile);
+    }
+    const calibGrid = document.createElement("div");
+    calibGrid.className = "rl-calib-grid";
+    const catLabels = [
+      { key: "direct_abuse", name: tr("直球辱骂", "Direct abuse") },
+      { key: "propaganda_troll", name: tr("网评/极端话术", "Paid troll") },
+      { key: "ai_slop", name: tr("AI 生成废话", "AI slop") }
+    ];
+    for (const cat of catLabels) {
+      const tile = document.createElement("div");
+      tile.className = "rl-calib-tile";
+      const rawOffset = ((_a = settings.rlCategoryOffsets) == null ? void 0 : _a[cat.key]) ?? 0;
+      const effThresh = getEffectiveCategoryThreshold(baseThresh, cat.key, settings);
+      const head = document.createElement("div");
+      head.className = "rl-calib-head";
+      const nm = document.createElement("span");
+      nm.textContent = cat.name;
+      const offTag = document.createElement("span");
+      offTag.className = "tag";
+      const offPct = Math.round(rawOffset * 100);
+      offTag.textContent = offPct === 0 ? "±0%" : offPct > 0 ? `+${offPct}%` : `${offPct}%`;
+      head.append(nm, offTag);
+      const meta = document.createElement("div");
+      meta.className = "rl-calib-meta";
+      meta.textContent = tr(
+        `当前触发阈值 ${Math.round(effThresh * 100)}% (基准 ${Math.round(baseThresh * 100)}%)`,
+        `Active threshold ${Math.round(effThresh * 100)}% (base ${Math.round(baseThresh * 100)}%)`
+      );
+      tile.append(head, meta);
+      calibGrid.appendChild(tile);
+    }
+    const calibFooter = document.createElement("div");
+    calibFooter.className = "row-between";
+    const calibHint = document.createElement("span");
+    calibHint.className = "card-desc";
+    calibHint.textContent = tr(
+      "点击「纠错放行」将上调对应类别触发阈值 (+3%) 以抑制误拦；点击「补拦」将适度下调阈值 (-2.5%) 以提升召回。",
+      'Clicking "False positive" raises that category threshold (+3%) to curb over-blocking; "Flag" lowers it (-2.5%) to improve recall.'
+    );
+    const resetOffsetsBtn = document.createElement("button");
+    resetOffsetsBtn.type = "button";
+    resetOffsetsBtn.className = "btn btn-sm";
+    resetOffsetsBtn.setAttribute("data-rl-action", "reset-offsets");
+    const roTxt = document.createElement("span");
+    roTxt.textContent = tr("重置门槛微调", "Reset thresholds");
+    resetOffsetsBtn.append(createIconElement("refresh", 12), roTxt);
+    resetOffsetsBtn.addEventListener("click", async () => {
+      await saveSettings({
+        rlCategoryOffsets: { direct_abuse: 0, propaganda_troll: 0, ai_slop: 0 }
+      });
+      renderCurrentTabFn == null ? void 0 : renderCurrentTabFn();
+      showShieldToast(tr("已将各类别动态门槛重置为基准值", "Category thresholds reset to baseline"));
+    });
+    calibFooter.append(calibHint, resetOffsetsBtn);
+    ctrlCard.append(ctrlHead, switchGrid, calibGrid, calibFooter);
+    const splitGrid = document.createElement("div");
+    splitGrid.className = "lists-split-grid";
+    const ruleCard = document.createElement("div");
+    ruleCard.className = "card list-card-stretch";
+    const ruleHead = document.createElement("div");
+    ruleHead.className = "card-title";
+    const ruleActions = document.createElement("div");
+    ruleActions.style.display = "inline-flex";
+    ruleActions.style.gap = "6px";
+    ruleActions.style.flexWrap = "wrap";
+    const distillBtn = document.createElement("button");
+    distillBtn.type = "button";
+    distillBtn.className = "btn btn-primary btn-sm";
+    distillBtn.setAttribute("data-rl-action", "distill-rules");
+    const setDistillState = (busy) => {
+      distillBtn.replaceChildren();
+      const t = document.createElement("span");
+      t.textContent = busy ? tr("AI 提炼中...", "Distilling...") : tr("AI 提炼个人准则", "Distill personal rules");
+      distillBtn.append(createIconElement("spark", 12), t);
+    };
+    setDistillState(false);
+    const saveRuleBtn = document.createElement("button");
+    saveRuleBtn.type = "button";
+    saveRuleBtn.className = "btn btn-outline-blue btn-sm";
+    saveRuleBtn.setAttribute("data-rl-action", "save-rules");
+    const srTxt = document.createElement("span");
+    srTxt.textContent = tr("保存准则", "Save rules");
+    saveRuleBtn.append(createIconElement("check", 12), srTxt);
+    ruleActions.append(distillBtn, saveRuleBtn);
+    ruleHead.append(createCardHeading("cpu", tr("个人专属判别准则", "Personal policy rules")), ruleActions);
+    const ruleTextarea = document.createElement("textarea");
+    ruleTextarea.className = "rl-rules-textarea";
+    ruleTextarea.setAttribute("data-rl-rules-input", "true");
+    ruleTextarea.placeholder = tr(
+      "点击上方「AI 提炼个人准则」由大模型自动总结您的容忍边界，或在此直接编辑（每行一条）：\n- 例如：遇到“遥遥领先”配调侃语气的回复一律按反讽放行…",
+      'Click "Distill personal rules" to summarize your feedback automatically, or write custom boundary rules here (one per line)...'
+    );
+    ruleTextarea.value = settings.rlDistilledRules || "";
+    const ruleStatus = document.createElement("span");
+    ruleStatus.className = "card-desc";
+    ruleStatus.textContent = settings.rlLastDistilledAt ? tr(
+      `上次提炼: ${new Date(settings.rlLastDistilledAt).toLocaleString("zh-CN")} · 自动注入后续每批 AI 判定`,
+      `Last distilled: ${new Date(settings.rlLastDistilledAt).toLocaleString()} · auto-injected into AI batches`
+    ) : tr(
+      "规则会自动随每批评论请求注入 AI 判定上下文（留空则仅使用相似案例记忆与动态门槛）。",
+      "Saved rules are injected into every AI moderation batch alongside similar past corrections."
+    );
+    saveRuleBtn.addEventListener("click", async () => {
+      await saveSettings({ rlDistilledRules: ruleTextarea.value.trim() });
+      showShieldToast(tr("已保存个人专属判别准则", "Saved personal policy rules"));
+    });
+    distillBtn.addEventListener("click", async () => {
+      const currentEntries = getRlFeedbackEntries();
+      if (currentEntries.length === 0) {
+        showShieldToast(
+          tr(
+            "请先通过「纠错放行」或「补拦」收集至少 1 条反馈样本",
+            'Collect at least 1 feedback sample via "False positive" or "Flag" first'
+          )
+        );
+        return;
+      }
+      distillBtn.disabled = true;
+      setDistillState(true);
+      try {
+        const distilled = await distillPersonalPolicyRules(currentEntries, getSettings());
+        ruleTextarea.value = distilled;
+        ruleStatus.textContent = tr(
+          `刚刚提炼完成 (${(/* @__PURE__ */ new Date()).toLocaleTimeString("zh-CN")}) · 已自动生效`,
+          `Just distilled (${(/* @__PURE__ */ new Date()).toLocaleTimeString()}) · active now`
+        );
+        showShieldToast(tr("已根据历史纠错样本提炼个人专属准则", "Distilled personal rules from your feedback"));
+      } catch (err) {
+        showShieldToast(
+          tr(
+            `准则提炼失败：${err instanceof Error ? err.message : String(err)}`,
+            `Rule distillation failed: ${err instanceof Error ? err.message : String(err)}`
+          )
+        );
+      } finally {
+        distillBtn.disabled = false;
+        setDistillState(false);
+      }
+    });
+    ruleCard.append(ruleHead, ruleTextarea, ruleStatus);
+    const sampleCard = document.createElement("div");
+    sampleCard.className = "card list-card-stretch";
+    const sampleHead = document.createElement("div");
+    sampleHead.className = "card-title";
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "btn btn-danger";
+    clearBtn.setAttribute("data-rl-action", "clear-samples");
+    clearBtn.textContent = tr("清空样本", "Clear all");
+    clearBtn.addEventListener("click", async () => {
+      await clearRlFeedbackEntries();
+      renderCurrentTabFn == null ? void 0 : renderCurrentTabFn();
+      showShieldToast(tr("已清空强化学习纠错样本库", "Cleared feedback sample memory"));
+    });
+    sampleHead.append(createCardHeading("list", tr("反馈校准样本库", "Feedback memory")), clearBtn);
+    const sampleBox = document.createElement("div");
+    sampleBox.className = "list-box";
+    sampleBox.setAttribute("data-rl-sample-list", "true");
+    if (entries.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "card-desc";
+      empty.textContent = tr(
+        "暂无反馈样本。遇到误拦时可展开遮罩点击「纠错放行」；遇到漏拦评论时可点击推文底部「补拦」完成标注。",
+        'No feedback samples yet. Click "False positive" on an opened mask or "Flag" on any reply to calibrate the shield.'
+      );
+      sampleBox.appendChild(empty);
+    } else {
+      const catNameMap = {
+        direct_abuse: tr("直球辱骂", "Direct abuse"),
+        propaganda_troll: tr("网评话术", "Paid troll"),
+        ai_slop: tr("AI 废话", "AI slop"),
+        normal_or_irony: tr("正常/反讽", "Normal/irony")
+      };
+      for (const entry of entries) {
+        const row = document.createElement("div");
+        row.className = "list-item";
+        const meta = document.createElement("div");
+        meta.className = "list-meta";
+        const primary = document.createElement("div");
+        primary.className = "list-primary";
+        const pill = document.createElement("span");
+        pill.className = "rl-verdict-pill";
+        pill.setAttribute("data-verdict", entry.verdict);
+        pill.textContent = entry.verdict === "allow" ? tr("误拦校准", "False positive") : tr("漏拦补录", "Missed block");
+        const catTag = document.createElement("span");
+        catTag.className = "tag";
+        catTag.textContent = entry.verdict === "allow" && entry.originalCategory ? tr(
+          `原判 ${catNameMap[entry.originalCategory] || entry.originalCategory}`,
+          `Was ${catNameMap[entry.originalCategory] || entry.originalCategory}`
+        ) : catNameMap[entry.targetCategory] || entry.targetCategory;
+        const textPreview = document.createElement("span");
+        textPreview.textContent = entry.tweetText.length > 42 ? `${entry.tweetText.slice(0, 42)}…` : entry.tweetText;
+        primary.append(pill, catTag, textPreview);
+        const sec = document.createElement("div");
+        sec.className = "list-secondary";
+        const timeStr = new Date(entry.createdAt).toLocaleString();
+        const ctxPrefix = tr("上文: ", "Context: ");
+        sec.textContent = [entry.authorHandle, entry.contextText ? `${ctxPrefix}${entry.contextText}` : "", timeStr].filter(Boolean).join(" · ");
+        meta.append(primary, sec);
+        const rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.className = "btn btn-danger";
+        rmBtn.textContent = tr("移除", "Remove");
+        rmBtn.addEventListener("click", async () => {
+          await removeRlFeedbackEntry(entry.id);
+          renderCurrentTabFn == null ? void 0 : renderCurrentTabFn();
+        });
+        row.append(meta, rmBtn);
+        sampleBox.appendChild(row);
+      }
+    }
+    sampleCard.append(sampleHead, sampleBox);
+    splitGrid.append(ruleCard, sampleCard);
+    container.append(ctrlCard, splitGrid);
   }
   function renderListsTab(container) {
     const blacklist = getBlacklist();
@@ -8167,6 +9415,7 @@ ${tweet.text || "(Image-only tweet)"}
     const tabs = [
       { key: "api", icon: "bolt", label: tr("快速配置", "Quick setup") },
       { key: "rules", icon: "sliders", label: tr("过滤规则", "Filter rules") },
+      { key: "rl", icon: "spark", label: tr("强化学习", "AI learning") },
       { key: "lists", icon: "list", label: tr("黑白名单", "Lists") },
       { key: "cloud", icon: "cloud", label: tr("云端同步", "Cloud sync") },
       { key: "advanced", icon: "cpu", label: tr("高级设置", "Advanced") },
@@ -8180,6 +9429,7 @@ ${tweet.text || "(Image-only tweet)"}
       body.scrollTop = 0;
       if (activeTab === "api") renderApiTab(body);
       else if (activeTab === "rules") renderRulesTab(body);
+      else if (activeTab === "rl") renderRlTab(body);
       else if (activeTab === "lists") renderListsTab(body);
       else if (activeTab === "cloud") renderCloudTab(body);
       else if (activeTab === "advanced") renderAdvancedTab(body);
@@ -8270,9 +9520,9 @@ ${tweet.text || "(Image-only tweet)"}
   }
   function isOwnShieldNode(node) {
     if (!(node instanceof HTMLElement)) return false;
-    return node.id === "xshield-root-host" || node.id === "xshield-page-styles" || node.id === "xshield-factcheck-styles" || node.id === "xshield-sidebar-styles" || node.hasAttribute("data-xshield-ui") || node.hasAttribute("data-xshield-fact-btn") || node.hasAttribute("data-xshield-fact-btn-wrap") || node.hasAttribute("data-xshield-nav-item") || node.classList.contains("xshield-toast-container") || node.classList.contains("xshield-toast") || Boolean(
+    return node.id === "xshield-root-host" || node.id === "xshield-page-styles" || node.id === "xshield-factcheck-styles" || node.id === "xshield-sidebar-styles" || node.hasAttribute("data-xshield-ui") || node.hasAttribute("data-xshield-fact-btn") || node.hasAttribute("data-xshield-fact-btn-wrap") || node.hasAttribute("data-xshield-teach-btn") || node.hasAttribute("data-xshield-teach-btn-wrap") || node.hasAttribute("data-xshield-nav-item") || node.classList.contains("xshield-toast-container") || node.classList.contains("xshield-toast") || Boolean(
       node.closest(
-        "[data-xshield-ui], [data-xshield-fact-btn-wrap], [data-xshield-nav-item], #xshield-root-host, .xshield-toast-container"
+        "[data-xshield-ui], [data-xshield-fact-btn-wrap], [data-xshield-teach-btn-wrap], [data-xshield-nav-item], #xshield-root-host, .xshield-toast-container"
       )
     );
   }
@@ -8328,6 +9578,7 @@ ${tweet.text || "(Image-only tweet)"}
       setPendingBadge(article, false);
       if (localCheck.blocked) {
         applyGlassMask(article, tweet, localCheck);
+        ensureMissedTeachButton(article, tweet, settings, false);
         if (localCheck.source !== "ai" && !countedLocalBlockIds.has(tweet.tweetId) && !countedAiEvalIds.has(tweet.tweetId)) {
           rememberInBoundedSet(countedLocalBlockIds, tweet.tweetId);
           await incrementStats({ localBlocked: 1 });
@@ -8335,6 +9586,10 @@ ${tweet.text || "(Image-only tweet)"}
         }
       } else {
         clearGlassMask(article);
+        ensureMissedTeachButton(article, tweet, settings, false, (taughtDecision) => {
+          applyGlassMask(article, tweet, taughtDecision);
+          ensureMissedTeachButton(article, tweet, getSettings(), false);
+        });
       }
       return;
     }
@@ -8366,8 +9621,13 @@ ${tweet.text || "(Image-only tweet)"}
         setPendingBadge(target, false);
         if (decision.blocked) {
           applyGlassMask(target, tweet, decision);
+          ensureMissedTeachButton(target, tweet, settings, false);
         } else {
           clearGlassMask(target);
+          ensureMissedTeachButton(target, tweet, settings, false, (taughtDecision) => {
+            applyGlassMask(target, tweet, taughtDecision);
+            ensureMissedTeachButton(target, tweet, getSettings(), false);
+          });
         }
       }
       if (decision.blocked) {
@@ -8405,6 +9665,7 @@ ${tweet.text || "(Image-only tweet)"}
     if (!settings.enabled) {
       viewportObserver == null ? void 0 : viewportObserver.unobserve(article);
       clearGlassMask(article);
+      ensureMissedTeachButton(article, tweet, settings, isFocalMainTweet);
       return;
     }
     const localDecision = runLocalFunnel(tweet, settings, isFocalMainTweet);
@@ -8413,6 +9674,7 @@ ${tweet.text || "(Image-only tweet)"}
       setPendingBadge(article, false);
       if (localDecision.blocked) {
         applyGlassMask(article, tweet, localDecision);
+        ensureMissedTeachButton(article, tweet, settings, isFocalMainTweet);
         if (localDecision.source !== "ai" && !countedLocalBlockIds.has(tweet.tweetId) && !countedAiEvalIds.has(tweet.tweetId)) {
           rememberInBoundedSet(countedLocalBlockIds, tweet.tweetId);
           void incrementStats({ localBlocked: 1 }).then(() => {
@@ -8421,6 +9683,10 @@ ${tweet.text || "(Image-only tweet)"}
         }
       } else {
         clearGlassMask(article);
+        ensureMissedTeachButton(article, tweet, settings, isFocalMainTweet, (taughtDecision) => {
+          applyGlassMask(article, tweet, taughtDecision);
+          ensureMissedTeachButton(article, tweet, getSettings(), isFocalMainTweet);
+        });
       }
       return;
     }
@@ -8428,8 +9694,16 @@ ${tweet.text || "(Image-only tweet)"}
       viewportObserver == null ? void 0 : viewportObserver.unobserve(article);
       setPendingBadge(article, false);
       clearGlassMask(article);
+      ensureMissedTeachButton(article, tweet, settings, isFocalMainTweet, (taughtDecision) => {
+        applyGlassMask(article, tweet, taughtDecision);
+        ensureMissedTeachButton(article, tweet, getSettings(), isFocalMainTweet);
+      });
       return;
     }
+    ensureMissedTeachButton(article, tweet, settings, isFocalMainTweet, (taughtDecision) => {
+      applyGlassMask(article, tweet, taughtDecision);
+      ensureMissedTeachButton(article, tweet, getSettings(), isFocalMainTweet);
+    });
     if (viewportObserver) {
       viewportObserver.observe(article);
     } else {

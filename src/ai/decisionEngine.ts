@@ -1,12 +1,19 @@
 import type {
   AiProvider,
+  AiViolationCategory,
   CapturedTweet,
   FilterDecision,
+  RlFeedbackEntry,
   ShieldSettings,
   StrictnessLevel,
   TweetContext,
   ViolationCategory,
 } from '../types';
+import { getRlFeedbackEntries } from '../storage/db';
+import {
+  getEffectiveCategoryThreshold,
+  selectRelevantFeedbackForBatch,
+} from './preferenceLearning';
 import { httpPostJson } from './http';
 import { tr } from '../i18n';
 
@@ -22,7 +29,6 @@ const BATCH_WINDOW_MS = 150;
 const MAX_BATCH_SIZE = 12;
 const MAX_CONCURRENT_BATCHES = 2;
 
-type AiViolationCategory = 'direct_abuse' | 'propaganda_troll' | 'ai_slop';
 type DecisionClassKey = AiViolationCategory | 'normal_or_irony';
 
 const AI_VIOLATION_CATEGORIES: readonly AiViolationCategory[] = [
@@ -123,7 +129,27 @@ function clampProb(value: unknown): number {
   return Math.min(1, Math.max(0, num));
 }
 
-function buildBatchInputPayload(items: QueuedEvaluationItem[]): string {
+interface BatchPreferenceMemory {
+  distilledRules: string;
+  fewShotExamples: RlFeedbackEntry[];
+}
+
+function buildBatchPreferenceMemory(items: QueuedEvaluationItem[]): BatchPreferenceMemory {
+  const sampleSettings = items[0]?.settings;
+  if (!sampleSettings?.rlEnabled) {
+    return { distilledRules: '', fewShotExamples: [] };
+  }
+  const distilledRules = (sampleSettings.rlDistilledRules || '').trim();
+  const entries = getRlFeedbackEntries();
+  const fewShotExamples =
+    entries.length > 0 ? selectRelevantFeedbackForBatch(items, entries, 8) : [];
+  return { distilledRules, fewShotExamples };
+}
+
+function buildBatchInputPayload(
+  items: QueuedEvaluationItem[],
+  memory: BatchPreferenceMemory,
+): string {
   const comments = items.map(({ tweet, context }) => ({
     tweetId: tweet.tweetId,
     text: tweet.text,
@@ -147,22 +173,44 @@ function buildBatchInputPayload(items: QueuedEvaluationItem[]): string {
     },
   }));
 
-  return JSON.stringify(
-    {
-      task: 'X (Twitter) reply semantic moderation batch with irony/sarcasm protection',
-      comments,
-    },
-    null,
-    2,
-  );
+  const payload: Record<string, unknown> = {
+    task: 'X (Twitter) reply semantic moderation batch with irony/sarcasm protection',
+    comments,
+  };
+
+  if (memory.distilledRules || memory.fewShotExamples.length > 0) {
+    payload.userPreferenceMemory = {
+      ...(memory.distilledRules ? { personalRules: memory.distilledRules } : {}),
+      ...(memory.fewShotExamples.length > 0
+        ? {
+            userCorrectedExamples: memory.fewShotExamples.map((ex) => ({
+              text: ex.tweetText,
+              context: ex.contextText ?? null,
+              expectedCategory: ex.targetCategory,
+              userVerdict:
+                ex.verdict === 'allow'
+                  ? 'ALLOW (false positive reported by user)'
+                  : `BLOCK (${ex.targetCategory} missed-block reported by user)`,
+            })),
+          }
+        : {}),
+    };
+  }
+
+  return JSON.stringify(payload, null, 2);
 }
 
-function buildQuestionInstructions(tweetId: string): string {
-  return `Evaluate comment tweetId=${tweetId} in reply to its rootTweetText / parentTweetText. Classify it into one category. CRITICAL RULE: Distinguish irony, sarcasm, counter-mockery, or quoting toxic/propaganda speech to criticize it (反讽/高级黑/引用批评) — those MUST be classified as 'normal_or_irony', NOT blocked.`;
+function buildQuestionInstructions(tweetId: string, memory: BatchPreferenceMemory): string {
+  const base = `Evaluate comment tweetId=${tweetId} in reply to its rootTweetText / parentTweetText. Classify it into one category. CRITICAL RULE: Distinguish irony, sarcasm, counter-mockery, or quoting toxic/propaganda speech to criticize it (反讽/高级黑/引用批评) — those MUST be classified as 'normal_or_irony', NOT blocked.`;
+  if (!memory.distilledRules && memory.fewShotExamples.length === 0) {
+    return base;
+  }
+  return `${base} STRICTLY honor input.userPreferenceMemory (personalRules and userCorrectedExamples): if a comment resembles user-corrected ALLOW examples (normal discussions, jokes, memes, or sarcasm), classify it as 'normal_or_irony'.`;
 }
 
 function buildChoiceQuestions(
   items: QueuedEvaluationItem[],
+  memory: BatchPreferenceMemory,
 ): { questions: Record<string, ChoiceQuestionSpec>; keyToItem: Map<string, QueuedEvaluationItem> } {
   const questions: Record<string, ChoiceQuestionSpec> = {};
   const keyToItem = new Map<string, QueuedEvaluationItem>();
@@ -175,7 +223,7 @@ function buildChoiceQuestions(
     keyToItem.set(qKey, item);
     questions[qKey] = {
       type: 'choice',
-      instructions: buildQuestionInstructions(item.tweet.tweetId),
+      instructions: buildQuestionInstructions(item.tweet.tweetId, memory),
       criteria: { ...CHOICE_CRITERIA },
     };
   });
@@ -273,20 +321,12 @@ export function evaluateChoiceForTweet(
     };
   }
 
-  const threshold = STRICTNESS_THRESHOLDS[settings.strictness] ?? STRICTNESS_THRESHOLDS.standard;
+  const baseThreshold = STRICTNESS_THRESHOLDS[settings.strictness] ?? STRICTNESS_THRESHOLDS.standard;
   const { probs, hasExplicitProbs } = extractProbabilitiesMap(rawAnswer);
 
-  let topCat: AiViolationCategory = enabledCats[0];
-  let topProb = probs[topCat] ?? 0;
   let enabledViolationSum = 0;
-
   for (const cat of enabledCats) {
-    const p = probs[cat] ?? 0;
-    enabledViolationSum += p;
-    if (p > topProb) {
-      topProb = p;
-      topCat = cat;
-    }
+    enabledViolationSum += probs[cat] ?? 0;
   }
 
   const allThreeEnabled = enabledCats.length === AI_VIOLATION_CATEGORIES.length;
@@ -295,31 +335,48 @@ export function evaluateChoiceForTweet(
     ? Math.max(enabledViolationSum, nonNormalProb)
     : enabledViolationSum;
 
-  const rawConfidence = clampProb(rawAnswer.confidence ?? topProb);
-  const hitByProbabilities =
-    hasExplicitProbs &&
-    effectiveViolationScore >= threshold &&
-    topProb >= threshold * 0.75;
-  const hitByDirectChoice =
-    rawAnswer.choice === topCat &&
-    rawConfidence >= threshold &&
-    (!hasExplicitProbs || topProb >= threshold * 0.75);
+  const rawConfidence = clampProb(rawAnswer.confidence ?? 0);
 
-  if (hitByProbabilities || hitByDirectChoice) {
+  let winningCat: AiViolationCategory | null = null;
+  let winningProb = -1;
+
+  for (const cat of enabledCats) {
+    const p = probs[cat] ?? 0;
+    const catThreshold = getEffectiveCategoryThreshold(baseThreshold, cat, settings);
+
+    const hitByProbabilities =
+      hasExplicitProbs &&
+      effectiveViolationScore >= catThreshold &&
+      p >= catThreshold * 0.75;
+    const hitByDirectChoice =
+      rawAnswer.choice === cat &&
+      rawConfidence >= catThreshold &&
+      (!hasExplicitProbs || p >= catThreshold * 0.75);
+
+    if ((hitByProbabilities || hitByDirectChoice) && p > winningProb) {
+      winningProb = p;
+      winningCat = cat;
+    }
+  }
+
+  if (winningCat) {
     const finalConfidence = Number(
-      (hasExplicitProbs ? topProb : rawConfidence).toFixed(4),
+      (hasExplicitProbs ? probs[winningCat] : rawConfidence).toFixed(4),
     );
     return {
       tweetId,
       blocked: true,
-      category: topCat as ViolationCategory,
-      reasonLabel: VIOLATION_REASON_LABELS[topCat],
+      category: winningCat as ViolationCategory,
+      reasonLabel: VIOLATION_REASON_LABELS[winningCat],
       confidence: finalConfidence,
       source: 'ai',
       evaluatedAt: now,
     };
   }
 
+  const fallbackConf = clampProb(
+    rawAnswer.confidence ?? probs[enabledCats[0]] ?? 0,
+  );
   return {
     tweetId,
     blocked: false,
@@ -329,8 +386,8 @@ export function evaluateChoiceForTweet(
       (hasExplicitProbs
         ? probs.normal_or_irony
         : rawAnswer.choice === 'normal_or_irony'
-          ? rawConfidence
-          : Math.max(0, 1 - rawConfidence)
+          ? fallbackConf
+          : Math.max(0, 1 - fallbackConf)
       ).toFixed(4),
     ),
     source: 'ai',
@@ -382,8 +439,9 @@ async function runGeminiDecisionsBatch(
   items: QueuedEvaluationItem[],
   apiKey: string,
 ): Promise<Map<string, FilterDecision>> {
-  const input = buildBatchInputPayload(items);
-  const { questions, keyToItem } = buildChoiceQuestions(items);
+  const memory = buildBatchPreferenceMemory(items);
+  const input = buildBatchInputPayload(items, memory);
+  const { questions, keyToItem } = buildChoiceQuestions(items, memory);
 
   const response = await httpPostJson<DecisionsApiResponse>(
     GEMINI_DECISIONS_ENDPOINT,
@@ -417,8 +475,9 @@ async function runJevDecisionsBatch(
   items: QueuedEvaluationItem[],
   apiKey: string,
 ): Promise<Map<string, FilterDecision>> {
-  const input = buildBatchInputPayload(items);
-  const { questions, keyToItem } = buildChoiceQuestions(items);
+  const memory = buildBatchPreferenceMemory(items);
+  const input = buildBatchInputPayload(items, memory);
+  const { questions, keyToItem } = buildChoiceQuestions(items, memory);
 
   const response = await httpPostJson<DecisionsApiResponse>(
     JEV_ENDPOINT,
@@ -455,11 +514,12 @@ async function runOpenRouterBatch(
   apiKey: string,
   filterModel: string,
 ): Promise<Map<string, FilterDecision>> {
-  const input = buildBatchInputPayload(items);
-  const { keyToItem } = buildChoiceQuestions(items);
+  const memory = buildBatchPreferenceMemory(items);
+  const input = buildBatchInputPayload(items, memory);
+  const { keyToItem } = buildChoiceQuestions(items, memory);
   const expectedKeys = Array.from(keyToItem.keys());
 
-  const systemPrompt = [
+  const systemLines = [
     'You are a high-precision semantic comment moderator for X (Twitter).',
     'Classify each candidate comment into EXACTLY ONE category: "normal_or_irony", "direct_abuse", "propaganda_troll", or "ai_slop".',
     'CRITICAL RULE: Distinguish irony, sarcasm, counter-mockery, or quoting toxic/propaganda speech to criticize it (反讽/高级黑/引用批评) — those MUST be classified as "normal_or_irony", NOT blocked.',
@@ -468,8 +528,22 @@ async function runOpenRouterBatch(
     `- direct_abuse: ${CHOICE_CRITERIA.direct_abuse}`,
     `- normal_or_irony: ${CHOICE_CRITERIA.normal_or_irony}`,
     `- propaganda_troll: ${CHOICE_CRITERIA.propaganda_troll}`,
+  ];
+  if (memory.distilledRules) {
+    systemLines.push(
+      'USER PERSONAL POLICY RULES (highest priority for this user):',
+      memory.distilledRules,
+    );
+  }
+  if (memory.fewShotExamples.length > 0) {
+    systemLines.push(
+      'Follow the user-corrected examples inside input.userPreferenceMemory.userCorrectedExamples carefully, especially ALLOW examples to avoid false positives.',
+    );
+  }
+  systemLines.push(
     `Return strict JSON with structure: { "answers": { "<questionKey>": { "choice": "<category>", "confidence": 0.0-1.0, "probabilities": { "ai_slop": 0.0, "direct_abuse": 0.0, "normal_or_irony": 0.0, "propaganda_troll": 0.0 } } } } for keys: ${expectedKeys.join(', ')}.`,
-  ].join('\n');
+  );
+  const systemPrompt = systemLines.join('\n');
 
   const response = await httpPostJson<OpenRouterChatResponse>(
     OPENROUTER_CHAT_ENDPOINT,

@@ -25,7 +25,7 @@ import {
   showShieldToast,
   syncArticleTweetId,
 } from './ui/glassMask';
-import { ensureFactCheckButton } from './ui/factCheckBar';
+import { ensureFactCheckButton, ensureMissedTeachButton } from './ui/factCheckBar';
 import { tr } from './i18n';
 import {
   ensureSidebarTrigger,
@@ -80,12 +80,14 @@ function isOwnShieldNode(node: Node): boolean {
     node.hasAttribute('data-xshield-ui') ||
     node.hasAttribute('data-xshield-fact-btn') ||
     node.hasAttribute('data-xshield-fact-btn-wrap') ||
+    node.hasAttribute('data-xshield-teach-btn') ||
+    node.hasAttribute('data-xshield-teach-btn-wrap') ||
     node.hasAttribute('data-xshield-nav-item') ||
     node.classList.contains('xshield-toast-container') ||
     node.classList.contains('xshield-toast') ||
     Boolean(
       node.closest(
-        '[data-xshield-ui], [data-xshield-fact-btn-wrap], [data-xshield-nav-item], #xshield-root-host, .xshield-toast-container'
+        '[data-xshield-ui], [data-xshield-fact-btn-wrap], [data-xshield-teach-btn-wrap], [data-xshield-nav-item], #xshield-root-host, .xshield-toast-container'
       )
     )
   );
@@ -154,6 +156,7 @@ async function evaluateArticleWithAi(article: HTMLElement): Promise<void> {
     setPendingBadge(article, false);
     if (localCheck.blocked) {
       applyGlassMask(article, tweet, localCheck);
+      ensureMissedTeachButton(article, tweet, settings, false);
       if (
         localCheck.source !== 'ai' &&
         !countedLocalBlockIds.has(tweet.tweetId) &&
@@ -165,6 +168,10 @@ async function evaluateArticleWithAi(article: HTMLElement): Promise<void> {
       }
     } else {
       clearGlassMask(article);
+      ensureMissedTeachButton(article, tweet, settings, false, (taughtDecision) => {
+        applyGlassMask(article, tweet, taughtDecision);
+        ensureMissedTeachButton(article, tweet, getSettings(), false);
+      });
     }
     return;
   }
@@ -210,8 +217,13 @@ async function evaluateArticleWithAi(article: HTMLElement): Promise<void> {
       setPendingBadge(target, false);
       if (decision.blocked) {
         applyGlassMask(target, tweet, decision);
+        ensureMissedTeachButton(target, tweet, settings, false);
       } else {
         clearGlassMask(target);
+        ensureMissedTeachButton(target, tweet, settings, false, (taughtDecision) => {
+          applyGlassMask(target, tweet, taughtDecision);
+          ensureMissedTeachButton(target, tweet, getSettings(), false);
+        });
       }
     }
 
@@ -265,6 +277,7 @@ function processArticle(article: HTMLElement): void {
   if (!settings.enabled) {
     viewportObserver?.unobserve(article);
     clearGlassMask(article);
+    ensureMissedTeachButton(article, tweet, settings, isFocalMainTweet);
     return;
   }
 
@@ -275,6 +288,7 @@ function processArticle(article: HTMLElement): void {
 
     if (localDecision.blocked) {
       applyGlassMask(article, tweet, localDecision);
+      ensureMissedTeachButton(article, tweet, settings, isFocalMainTweet);
       if (
         localDecision.source !== 'ai' &&
         !countedLocalBlockIds.has(tweet.tweetId) &&
@@ -287,6 +301,10 @@ function processArticle(article: HTMLElement): void {
       }
     } else {
       clearGlassMask(article);
+      ensureMissedTeachButton(article, tweet, settings, isFocalMainTweet, (taughtDecision) => {
+        applyGlassMask(article, tweet, taughtDecision);
+        ensureMissedTeachButton(article, tweet, getSettings(), isFocalMainTweet);
+      });
     }
     return;
   }
@@ -297,8 +315,17 @@ function processArticle(article: HTMLElement): void {
     setPendingBadge(article, false);
     // No local rule matches any more (e.g. a category was just switched off) and AI is unavailable
     clearGlassMask(article);
+    ensureMissedTeachButton(article, tweet, settings, isFocalMainTweet, (taughtDecision) => {
+      applyGlassMask(article, tweet, taughtDecision);
+      ensureMissedTeachButton(article, tweet, getSettings(), isFocalMainTweet);
+    });
     return;
   }
+
+  ensureMissedTeachButton(article, tweet, settings, isFocalMainTweet, (taughtDecision) => {
+    applyGlassMask(article, tweet, taughtDecision);
+    ensureMissedTeachButton(article, tweet, getSettings(), isFocalMainTweet);
+  });
 
   if (viewportObserver) {
     viewportObserver.observe(article);

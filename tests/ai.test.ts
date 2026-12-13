@@ -11,8 +11,18 @@ import {
   testAiConnection,
 } from '../src/ai/decisionEngine';
 import { FACT_CHECK_TIMEOUT_MS, optimizeMediaUrlForFactCheck, runFactCheck } from '../src/ai/factChecker';
+import {
+  distillPersonalPolicyRules,
+  getEffectiveCategoryThreshold,
+  selectRelevantFeedbackForBatch,
+} from '../src/ai/preferenceLearning';
 import { httpGetBase64Image, httpPostJson } from '../src/ai/http';
-import { resetStorageForTests, saveSettings, setCachedFactCheck } from '../src/storage/db';
+import {
+  addRlFeedbackEntry,
+  resetStorageForTests,
+  saveSettings,
+  setCachedFactCheck,
+} from '../src/storage/db';
 import { ensureFactCheckButton } from '../src/ui/factCheckBar';
 import { syncArticleTweetId } from '../src/ui/glassMask';
 
@@ -47,6 +57,15 @@ function createSettings(overrides: Partial<ShieldSettings> = {}): ShieldSettings
     factCheckImageTimeoutSec: 8,
     factCheckImageQuality: 'medium',
     factCheckAutoRetry: true,
+    rlEnabled: true,
+    showMissedTeachButton: true,
+    rlAutoThreshold: true,
+    rlCategoryOffsets: {
+      direct_abuse: 0,
+      propaganda_troll: 0,
+      ai_slop: 0,
+    },
+    rlDistilledRules: '',
     gistToken: '',
     gistId: '',
     subscriptions: [],
@@ -84,8 +103,9 @@ describe('AI Engine: Gemini Decision 1 & Gemini 4 Hydrogen', () => {
     GM_xmlhttpRequest?: (details: GmXhrRequest) => void;
   };
 
-  beforeEach(() => {
+  beforeEach(async () => {
     delete g.GM_xmlhttpRequest;
+    await resetStorageForTests();
   });
 
   afterEach(() => {
@@ -1170,5 +1190,137 @@ describe('FactCheckBar UI lifecycle & edge-case fixes', () => {
     const cancelBtn = article.querySelector<HTMLButtonElement>('.xshield-fact-ctrl-btn')!;
     cancelBtn.click();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('calibrates per-category thresholds via RL offsets and injects similar feedback + distilled rules into decision batches', async () => {
+    const borderlinePropAnswer = {
+      type: 'choice',
+      choice: 'propaganda_troll',
+      probabilities: {
+        ai_slop: 0.01,
+        direct_abuse: 0.01,
+        normal_or_irony: 0.28,
+        propaganda_troll: 0.7,
+      },
+      confidence: 0.7,
+    };
+
+    // Baseline standard threshold (0.68) blocks 0.70 (total non-normal = 0.72 >= 0.68)
+    const baseline = evaluateChoiceForTweet(
+      'rl_1',
+      borderlinePropAnswer,
+      createSettings({ strictness: 'standard' }),
+    );
+    expect(baseline.blocked).toBe(true);
+
+    // After 2 false-positive corrections (+0.06 offset -> 0.74 effective threshold), 0.72 is safely allowed
+    const rlAdjustedSettings = createSettings({
+      strictness: 'standard',
+      rlEnabled: true,
+      rlAutoThreshold: true,
+      rlCategoryOffsets: {
+        direct_abuse: 0,
+        propaganda_troll: 0.06,
+        ai_slop: 0,
+      },
+      rlDistilledRules: '- 遇到“遥遥领先”调侃语境时按反讽 normal_or_irony 放行',
+    });
+    expect(getEffectiveCategoryThreshold(0.68, 'propaganda_troll', rlAdjustedSettings)).toBe(0.74);
+
+    const calibrated = evaluateChoiceForTweet('rl_1', borderlinePropAnswer, rlAdjustedSettings);
+    expect(calibrated.blocked).toBe(false);
+    expect(calibrated.category).toBe('normal_or_irony');
+
+    await addRlFeedbackEntry({
+      id: 'fp_seed_1',
+      tweetText: '这波遥遥领先真是太幽默了，纯属玩梗反讽',
+      contextText: '新手机发布会热议',
+      verdict: 'allow',
+      originalCategory: 'propaganda_troll',
+      targetCategory: 'normal_or_irony',
+      createdAt: Date.now(),
+    });
+
+    const picked = selectRelevantFeedbackForBatch(
+      [{ tweet: createTweet('rl_2', '又来遥遥领先那套，真是笑死我了'), context: {} }],
+      [
+        {
+          id: 'fp_seed_1',
+          tweetText: '这波遥遥领先真是太幽默了，纯属玩梗反讽',
+          verdict: 'allow',
+          targetCategory: 'normal_or_irony',
+          createdAt: Date.now(),
+        },
+      ],
+      8,
+    );
+    expect(picked).toHaveLength(1);
+
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.input).toContain('userPreferenceMemory');
+      expect(body.input).toContain('遥遥领先');
+      expect(body.questions.c_rl_2.instructions).toContain('userPreferenceMemory');
+      return new Response(
+        JSON.stringify({
+          answers: {
+            c_rl_2: {
+              type: 'choice',
+              choice: 'normal_or_irony',
+              probabilities: {
+                ai_slop: 0.01,
+                direct_abuse: 0.01,
+                normal_or_irony: 0.94,
+                propaganda_troll: 0.04,
+              },
+              confidence: 0.94,
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    });
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const batchRes = await enqueueAiEvaluation(
+      createTweet('rl_2', '又来遥遥领先那套，真是笑死我了'),
+      { rootTweetText: '新手机发布会热议' },
+      rlAdjustedSettings,
+    );
+    expect(batchRes.blocked).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('distills personal policy rules using gemini-4-hydrogen Interactions API', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe('https://generativelanguage.googleapis.com/v1beta/interactions');
+      const body = JSON.parse(String(init?.body));
+      expect(body.model).toBe('gemini-4-hydrogen');
+      expect(body.generation_config).toEqual({ thinking_level: 'low' });
+      return new Response(
+        JSON.stringify({
+          output_text: '- 遇到调侃反讽句式一律判为 normal_or_irony 放行\n- 重复复制的引流废话维持拦截',
+        }),
+        { status: 200 },
+      );
+    });
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const rules = await distillPersonalPolicyRules(
+      [
+        {
+          id: 'fp_1',
+          tweetText: '“宇宙第一”这也太讽刺了吧哈哈',
+          verdict: 'allow',
+          originalCategory: 'propaganda_troll',
+          targetCategory: 'normal_or_irony',
+          createdAt: Date.now(),
+        },
+      ],
+      createSettings(),
+    );
+
+    expect(rules).toContain('调侃反讽句式一律判为 normal_or_irony');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

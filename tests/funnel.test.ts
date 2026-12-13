@@ -7,6 +7,7 @@ import {
   getBlacklist,
   getCachedDecision,
   getCachedFactCheck,
+  getRlFeedbackEntries,
   getSettings,
   getStats,
   getWhitelist,
@@ -18,8 +19,10 @@ import {
   onSettingsChanged,
   recordViolationAndMaybeBlacklist,
   removeBlacklist,
+  removeRlFeedbackEntry,
   removeWhitelist,
   resetStorageForTests,
+  revertStrikeOnFalsePositive,
   saveSettings,
   setCachedDecision,
   setCachedFactCheck,
@@ -685,5 +688,59 @@ describe('Cloud Subscriptions & GitHub Gist Sync (cloudSync.ts)', () => {
     expect(isWhitelisted('60001')).toBe(true);
     expect(isWhitelisted('@gist_friend')).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('honors user_feedback cache ahead of local rules, reverts auto-blacklist strikes, and round-trips RL data in backup', async () => {
+    const author = makeAuthor({ userId: '88001', screenName: 'ironic_pal' });
+    const settings = await saveSettings({
+      autoBlacklistStrikes: 2,
+      customKeywords: ['敏感词测试'],
+    });
+
+    await recordViolationAndMaybeBlacklist(author, '疑似网评员/极端话术', 0.9);
+    const secondStrikeBlacklisted = await recordViolationAndMaybeBlacklist(
+      author,
+      '疑似网评员/极端话术',
+      0.9,
+    );
+    expect(secondStrikeBlacklisted).toBe(true);
+    expect(isBlacklisted('88001')?.source).toBe('auto');
+
+    const reverted = await revertStrikeOnFalsePositive(author);
+    expect(reverted).toBe(true);
+    expect(isBlacklisted('88001')).toBeNull();
+
+    await setCachedDecision({
+      tweetId: '99111',
+      blocked: false,
+      category: 'normal_or_irony',
+      reasonLabel: '已纠错放行',
+      confidence: 1,
+      source: 'user_feedback',
+      evaluatedAt: Date.now(),
+    });
+    const decision = runLocalFunnel(
+      makeTweet({ tweetId: '99111', text: '引用这段“敏感词测试”进行吐槽', author }),
+      settings,
+      false,
+    );
+    expect(decision?.blocked).toBe(false);
+    expect(decision?.source).toBe('user_feedback');
+
+    await saveSettings({
+      rlCategoryOffsets: { direct_abuse: 0.03, propaganda_troll: 0.06, ai_slop: -0.025 },
+      rlDistilledRules: '- 反讽句式放行',
+    });
+    const json = exportBackupJson();
+    expect(json).toContain('反讽句式放行');
+
+    await resetStorageForTests();
+    await initStorage();
+    await importBackupJson(json);
+    const restored = getSettings();
+    expect(restored.rlDistilledRules).toBe('- 反讽句式放行');
+    expect(restored.rlCategoryOffsets.propaganda_troll).toBe(0.06);
+    expect(getRlFeedbackEntries()).toHaveLength(0);
+    await removeRlFeedbackEntry('nonexistent');
   });
 });

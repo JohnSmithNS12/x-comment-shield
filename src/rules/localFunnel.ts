@@ -287,6 +287,24 @@ export function runLocalFunnel(
     };
   }
 
+  // Layer 0a: Explicit user RL correction override (honored ahead of ads/keywords/old AI cache unless account is blacklisted)
+  if (!blacklistEntry) {
+    const earlyCached = getCachedDecision(tweet.tweetId);
+    if (earlyCached && earlyCached.source === 'user_feedback') {
+      const aiCatDisabled =
+        earlyCached.blocked &&
+        (earlyCached.category === 'direct_abuse' ||
+          earlyCached.category === 'propaganda_troll' ||
+          earlyCached.category === 'ai_slop') &&
+        !settings.categories[earlyCached.category];
+      if (!aiCatDisabled) {
+        return {
+          ...earlyCached,
+        };
+      }
+    }
+  }
+
   // Layer 0b: Elon Ads (X-marked ads for Starlink / X Premium / X Money / Tesla / Grok).
   // Checked before the "followed account" pass: an ad is still an ad when you follow the advertiser.
   if (settings.categories.elon_ads && detectElonAd(tweet)) {

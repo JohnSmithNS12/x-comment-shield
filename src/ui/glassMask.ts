@@ -5,6 +5,8 @@ import {
   removeBlacklist,
   setCachedDecision,
 } from '../storage/db';
+import { recordFalsePositiveFeedback } from '../ai/preferenceLearning';
+import { getTweetContext } from '../interceptor/graphql';
 import { createIconElement } from './icons';
 import { tr, trReason } from '../i18n';
 
@@ -287,6 +289,11 @@ export function ensurePageStyles(): void {
       color: #38bdf8 !important;
     }
 
+    .xshield-action-btn[data-kind="rl-false-positive"]:hover {
+      background: rgba(56, 189, 248, 0.2) !important;
+      color: #38bdf8 !important;
+    }
+
     .xshield-action-btn[data-kind="whitelist"]:hover {
       background: rgba(16, 185, 129, 0.18) !important;
       color: #10b981 !important;
@@ -483,6 +490,7 @@ export function clearGlassMask(article: HTMLElement): void {
   article.querySelector('[data-xshield-ui="mask-overlay"]')?.remove();
   article.querySelector('[data-xshield-ui="reveal-bar"]')?.remove();
   article.querySelector('[data-xshield-ui="pending-badge"]')?.remove();
+  article.querySelector('[data-xshield-ui="teach-card"]')?.remove();
 }
 
 function getConfidenceText(decision: FilterDecision): string | null {
@@ -562,6 +570,10 @@ export function applyGlassMask(
   existingRevealBar?.remove();
 
   article.classList.add('xshield-blurred');
+  article.querySelector('[data-xshield-ui="teach-card"]')?.remove();
+  article
+    .querySelectorAll('[data-xshield-teach-btn-wrap], [data-xshield-teach-btn]')
+    .forEach((el) => el.remove());
 
   // 1. Centered Liquid-Glass Overlay
   const overlay = document.createElement('div');
@@ -591,12 +603,28 @@ export function applyGlassMask(
   collapseTxt.textContent = tr('收起', 'Hide');
   collapseBtn.append(createIconElement('eyeOff', 12), collapseTxt);
 
+  const fpTeachBtn = document.createElement('button');
+  fpTeachBtn.type = 'button';
+  fpTeachBtn.className = 'xshield-action-btn';
+  fpTeachBtn.setAttribute('data-kind', 'rl-false-positive');
+  fpTeachBtn.title = tr(
+    '标记为误拦并放行，用于校准分类阈值与偏好模型（不自动加白作者账号）',
+    'Mark as false positive, allow this reply, and calibrate preference model (without whitelisting the author)',
+  );
+  const fpTxt = document.createElement('span');
+  fpTxt.textContent = tr('纠错放行', 'False positive');
+  fpTeachBtn.append(createIconElement('spark', 12), fpTxt);
+
   const whitelistBtn = document.createElement('button');
   whitelistBtn.type = 'button';
   whitelistBtn.className = 'xshield-action-btn';
   whitelistBtn.setAttribute('data-kind', 'whitelist');
+  whitelistBtn.title = tr(
+    '放行此评论并将该作者加入永久信任白名单',
+    'Allow and add this author to your permanent trusted whitelist',
+  );
   const wlTxt = document.createElement('span');
-  wlTxt.textContent = tr('误判放行', 'Not abuse · allow');
+  wlTxt.textContent = tr('信任作者', 'Trust author');
   whitelistBtn.append(createIconElement('check', 12), wlTxt);
 
   const blacklistBtn = document.createElement('button');
@@ -607,7 +635,7 @@ export function applyGlassMask(
   blTxt.textContent = tr('永久拉黑', 'Block forever');
   blacklistBtn.append(createIconElement('ban', 12), blTxt);
 
-  revealBar.append(collapseBtn, whitelistBtn, blacklistBtn);
+  revealBar.append(collapseBtn, fpTeachBtn, whitelistBtn, blacklistBtn);
 
   // Event: Click overlay to reveal original tweet
   overlay.addEventListener('click', (event) => {
@@ -629,15 +657,57 @@ export function applyGlassMask(
     revealBar.style.display = 'none';
     overlay.style.display = 'flex';
     article.classList.add('xshield-blurred');
+  article.querySelector('[data-xshield-ui="teach-card"]')?.remove();
+  article
+    .querySelectorAll('[data-xshield-teach-btn-wrap], [data-xshield-teach-btn]')
+    .forEach((el) => el.remove());
   });
 
-  // Event: False positive -> Add to whitelist, remove from blacklist, cache unblocked, unblur
+  // Event: AI判错了 -> Teach RL without permanently whitelisting author
+  fpTeachBtn.addEventListener('click', async (event) => {
+    event.stopPropagation();
+    event.preventDefault();
+    try {
+      const ctx = getTweetContext(tweet.tweetId);
+      const { offsetDelta, unblacklisted } = await recordFalsePositiveFeedback(
+        tweet,
+        ctx,
+        decision
+      );
+      clearGlassMask(article);
+      const pctStep = Math.round(offsetDelta * 100);
+      const stepHint =
+        offsetDelta > 0
+          ? tr(
+              `，同类拦截阈值已上调 +${pctStep}%`,
+              `, category threshold raised +${pctStep}%`,
+            )
+          : '';
+      const unblHint = unblacklisted
+        ? tr('（已解除自动拉黑）', ' (auto-blacklist lifted)')
+        : '';
+      showShieldToast(
+        tr(
+          `已标注为误拦并放行${stepHint}${unblHint}`,
+          `Marked as false positive & allowed${stepHint}${unblHint}`,
+        ),
+      );
+      authorListChangedHandler?.();
+    } catch (err) {
+      console.warn('[X-Shield] Failed to record false-positive feedback:', err);
+      showShieldToast(tr('纠错记录失败，请重试', 'Could not record feedback, please try again'));
+    }
+  });
+
+  // Event: False positive -> Add to whitelist, record RL sample, remove from blacklist, cache unblocked, unblur
   whitelistBtn.addEventListener('click', async (event) => {
     event.stopPropagation();
     event.preventDefault();
     const { author } = tweet;
     const handleDisplay = author.screenName ? `@${author.screenName}` : author.userId;
     try {
+      const ctx = getTweetContext(tweet.tweetId);
+      await recordFalsePositiveFeedback(tweet, ctx, decision);
       await addWhitelist(author.userId, author.screenName || undefined);
       await removeBlacklist(author.userId);
       if (author.screenName) {
@@ -653,7 +723,12 @@ export function applyGlassMask(
         evaluatedAt: Date.now(),
       });
       clearGlassMask(article);
-      showShieldToast(tr(`已将 ${handleDisplay} 加入白名单并解除屏蔽`, `Whitelisted ${handleDisplay} and removed the mask`));
+      showShieldToast(
+        tr(
+          `已将 ${handleDisplay} 加入白名单并同步误拦校准偏好`,
+          `Trusted ${handleDisplay} and updated false-positive preferences`,
+        ),
+      );
       authorListChangedHandler?.();
     } catch (err) {
       console.warn('[X-Shield] Failed to whitelist user:', err);
@@ -690,6 +765,10 @@ export function applyGlassMask(
       revealBar.style.display = 'none';
       overlay.style.display = 'flex';
       article.classList.add('xshield-blurred');
+  article.querySelector('[data-xshield-ui="teach-card"]')?.remove();
+  article
+    .querySelectorAll('[data-xshield-teach-btn-wrap], [data-xshield-teach-btn]')
+    .forEach((el) => el.remove());
       showShieldToast(tr(`已永久拉黑 ${handleDisplay} (ID: ${author.userId})`, `Permanently blocked ${handleDisplay} (ID: ${author.userId})`));
       authorListChangedHandler?.();
     } catch (err) {

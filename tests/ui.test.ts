@@ -1,8 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { CapturedTweet, FilterDecision } from '../src/types';
-import { getSettings, resetStorageForTests, saveSettings } from '../src/storage/db';
+import {
+  getRlFeedbackEntries,
+  getSettings,
+  isWhitelisted,
+  resetStorageForTests,
+  saveSettings,
+} from '../src/storage/db';
 import { applyGlassMask, clearGlassMask, detectXTheme } from '../src/ui/glassMask';
+import { ensureMissedTeachButton } from '../src/ui/factCheckBar';
 import {
   closeSettingsPanel,
   getSettingsShadowRootForTests,
@@ -43,7 +50,7 @@ describe('Dinggao & Vane UI Redesign', () => {
     await resetStorageForTests();
   });
 
-  it('mounts Shadow DOM master-detail panel with 6 tabs and zero horizontal sliders or scrollbars', () => {
+  it('mounts Shadow DOM master-detail panel with 7 tabs and zero horizontal sliders or scrollbars', () => {
     initSettingsPanel();
     openSettingsPanel('api');
 
@@ -59,12 +66,14 @@ describe('Dinggao & Vane UI Redesign', () => {
     expect(styleText).not.toContain('.stepper');
     expect(styleText).toContain('::-webkit-scrollbar-thumb');
     expect(styleText).toContain('.modal-body[data-active-tab="lists"]');
+    expect(styleText).toContain('.modal-body[data-active-tab="rl"]');
     expect(styleText).toContain('--dg-scroll-thumb');
 
     const tabBtns = Array.from(shadow.querySelectorAll<HTMLButtonElement>('.tab-btn'));
     expect(tabBtns.map((b) => b.getAttribute('data-tab'))).toEqual([
       'api',
       'rules',
+      'rl',
       'lists',
       'cloud',
       'advanced',
@@ -266,5 +275,83 @@ describe('Dinggao & Vane UI Redesign', () => {
 
     clearGlassMask(article);
     expect(article.querySelector('[data-xshield-ui="mask-overlay"]')).toBeNull();
+  });
+
+  it('supports dual-sided RL teaching buttons (纠错放行 + 补拦) and RL tab management', async () => {
+    const article = document.createElement('article');
+    const actionGroup = document.createElement('div');
+    actionGroup.setAttribute('role', 'group');
+    article.appendChild(actionGroup);
+    document.body.appendChild(article);
+
+    const tweet = createSampleTweet('rl_ui_tweet_1');
+    const decision: FilterDecision = {
+      tweetId: tweet.tweetId,
+      blocked: true,
+      category: 'propaganda_troll',
+      reasonLabel: '疑似网评员/极端话术',
+      confidence: 0.72,
+      source: 'ai',
+      evaluatedAt: Date.now(),
+    };
+
+    applyGlassMask(article, tweet, decision);
+    article.querySelector<HTMLElement>('[data-xshield-ui="mask-overlay"]')?.click();
+    const fpBtn = article.querySelector<HTMLButtonElement>('[data-kind="rl-false-positive"]')!;
+    expect(fpBtn).toBeTruthy();
+    expect(fpBtn.textContent).toContain('纠错放行');
+
+    fpBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(article.classList.contains('xshield-blurred')).toBe(false);
+    expect(isWhitelisted(tweet.author.userId, tweet.author.screenName)).toBe(false);
+    expect(getSettings().rlCategoryOffsets.propaganda_troll).toBe(0.03);
+    expect(getRlFeedbackEntries().some((e) => e.verdict === 'allow' && e.tweetText === tweet.text)).toBe(
+      true,
+    );
+
+    const tweet2 = createSampleTweet('rl_ui_tweet_2');
+    ensureMissedTeachButton(article, tweet2, getSettings(), false);
+    const teachBtn = article.querySelector<HTMLButtonElement>('[data-xshield-teach-btn]')!;
+    expect(teachBtn).toBeTruthy();
+    expect(teachBtn.textContent).toContain('补拦');
+
+    teachBtn.click();
+    const abusePill = article.querySelector<HTMLButtonElement>(
+      '[data-xshield-ui="teach-card"] [data-rl-category="direct_abuse"]',
+    )!;
+    expect(abusePill).toBeTruthy();
+    abusePill.click();
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(article.classList.contains('xshield-blurred')).toBe(true);
+    expect(getSettings().rlCategoryOffsets.direct_abuse).toBe(-0.025);
+    expect(getRlFeedbackEntries().some((e) => e.verdict === 'block' && e.targetCategory === 'direct_abuse')).toBe(
+      true,
+    );
+
+    initSettingsPanel();
+    openSettingsPanel('rl');
+    const shadow = getSettingsShadowRootForTests()!;
+    expect(shadow.querySelectorAll('[data-rl-sample-list] .list-item')).toHaveLength(2);
+
+    const textarea = shadow.querySelector<HTMLTextAreaElement>('[data-rl-rules-input="true"]')!;
+    textarea.value = '- 用户手动自定义反讽准则';
+    shadow.querySelector<HTMLButtonElement>('[data-rl-action="save-rules"]')?.click();
+    await Promise.resolve();
+    expect(getSettings().rlDistilledRules).toBe('- 用户手动自定义反讽准则');
+
+    shadow.querySelector<HTMLButtonElement>('[data-rl-action="reset-offsets"]')?.click();
+    await Promise.resolve();
+    expect(getSettings().rlCategoryOffsets).toEqual({
+      direct_abuse: 0,
+      propaganda_troll: 0,
+      ai_slop: 0,
+    });
+
+    shadow.querySelector<HTMLButtonElement>('[data-rl-action="clear-samples"]')?.click();
+    await Promise.resolve();
+    expect(getRlFeedbackEntries()).toHaveLength(0);
   });
 });

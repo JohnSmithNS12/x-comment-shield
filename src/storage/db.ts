@@ -2,6 +2,8 @@ import type {
   BlacklistEntry,
   FactCheckResult,
   FilterDecision,
+  RlCategoryOffsets,
+  RlFeedbackEntry,
   ShieldSettings,
   ShieldStats,
   TweetAuthor,
@@ -40,6 +42,15 @@ export const DEFAULT_SETTINGS: ShieldSettings = {
   factCheckImageTimeoutSec: 8,
   factCheckImageQuality: 'medium',
   factCheckAutoRetry: true,
+  rlEnabled: true,
+  showMissedTeachButton: true,
+  rlAutoThreshold: true,
+  rlCategoryOffsets: {
+    direct_abuse: 0,
+    propaganda_troll: 0,
+    ai_slop: 0,
+  },
+  rlDistilledRules: '',
   gistToken: '',
   gistId: '',
   subscriptions: [],
@@ -55,7 +66,7 @@ const DEFAULT_STATS: ShieldStats = {
 const KV_SETTINGS_KEY = 'xshield_settings_v1';
 const KV_STATS_KEY = 'xshield_stats_v1';
 const IDB_NAME = 'x_comment_shield_db';
-const IDB_VERSION = 1;
+const IDB_VERSION = 2;
 
 const STORE_WHITELIST = 'whitelist';
 const STORE_BLACKLIST = 'blacklist';
@@ -63,9 +74,13 @@ const STORE_META = 'meta';
 const STORE_DECISIONS = 'decisions';
 const STORE_FACT_CHECKS = 'fact_checks';
 const STORE_STRIKES = 'strikes';
+const STORE_RL_FEEDBACK = 'rl_feedback';
 
 const MAX_DECISION_CACHE = 5000;
 const MAX_FACT_CHECK_CACHE = 1000;
+const MAX_RL_FEEDBACK = 200;
+const MIN_RL_OFFSET = -0.18;
+const MAX_RL_OFFSET = 0.22;
 
 interface WhitelistRecord {
   id: string;
@@ -104,9 +119,27 @@ const strikesMap = new Map<string, StrikeRecord>();
 // Fast O(1) synchronous caches
 const decisionCache = new Map<string, FilterDecision>();
 const factCheckCache = new Map<string, FactCheckResult>();
+// Preference RL feedback examples: id -> RlFeedbackEntry
+const rlFeedbackMap = new Map<string, RlFeedbackEntry>();
 
 let dbInstance: IDBDatabase | null = null;
 let initPromise: Promise<void> | null = null;
+
+function clampRlOffset(val: unknown): number {
+  const num = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(num)) return 0;
+  return Number(Math.min(MAX_RL_OFFSET, Math.max(MIN_RL_OFFSET, num)).toFixed(4));
+}
+
+function normalizeRlOffsets(raw: Partial<RlCategoryOffsets> | undefined): RlCategoryOffsets {
+  return {
+    direct_abuse: clampRlOffset(raw?.direct_abuse ?? DEFAULT_SETTINGS.rlCategoryOffsets.direct_abuse),
+    propaganda_troll: clampRlOffset(
+      raw?.propaganda_troll ?? DEFAULT_SETTINGS.rlCategoryOffsets.propaganda_troll,
+    ),
+    ai_slop: clampRlOffset(raw?.ai_slop ?? DEFAULT_SETTINGS.rlCategoryOffsets.ai_slop),
+  };
+}
 
 function cloneSettings(s: ShieldSettings): ShieldSettings {
   return {
@@ -114,6 +147,7 @@ function cloneSettings(s: ShieldSettings): ShieldSettings {
     categories: { ...s.categories },
     whitelistKeywords: [...s.whitelistKeywords],
     customKeywords: [...s.customKeywords],
+    rlCategoryOffsets: { ...s.rlCategoryOffsets },
     subscriptions: s.subscriptions.map((sub) => ({ ...sub })),
   };
 }
@@ -222,6 +256,23 @@ function mergeWithDefaultSettings(raw: Partial<ShieldSettings> | null | undefine
       typeof raw.factCheckAutoRetry === 'boolean'
         ? raw.factCheckAutoRetry
         : DEFAULT_SETTINGS.factCheckAutoRetry,
+    rlEnabled: typeof raw.rlEnabled === 'boolean' ? raw.rlEnabled : DEFAULT_SETTINGS.rlEnabled,
+    showMissedTeachButton:
+      typeof raw.showMissedTeachButton === 'boolean'
+        ? raw.showMissedTeachButton
+        : DEFAULT_SETTINGS.showMissedTeachButton,
+    rlAutoThreshold:
+      typeof raw.rlAutoThreshold === 'boolean'
+        ? raw.rlAutoThreshold
+        : DEFAULT_SETTINGS.rlAutoThreshold,
+    rlCategoryOffsets: normalizeRlOffsets(raw.rlCategoryOffsets),
+    rlDistilledRules:
+      typeof raw.rlDistilledRules === 'string'
+        ? raw.rlDistilledRules
+        : DEFAULT_SETTINGS.rlDistilledRules,
+    ...(typeof raw.rlLastDistilledAt === 'number' && Number.isFinite(raw.rlLastDistilledAt)
+      ? { rlLastDistilledAt: raw.rlLastDistilledAt }
+      : {}),
     gistToken: typeof raw.gistToken === 'string' ? raw.gistToken : DEFAULT_SETTINGS.gistToken,
     gistId: typeof raw.gistId === 'string' ? raw.gistId : DEFAULT_SETTINGS.gistId,
     subscriptions: Array.isArray(raw.subscriptions)
@@ -385,6 +436,9 @@ function openIndexedDb(): Promise<IDBDatabase | null> {
         if (!db.objectStoreNames.contains(STORE_STRIKES)) {
           db.createObjectStore(STORE_STRIKES, { keyPath: 'userId' });
         }
+        if (!db.objectStoreNames.contains(STORE_RL_FEEDBACK)) {
+          db.createObjectStore(STORE_RL_FEEDBACK, { keyPath: 'id' });
+        }
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => resolve(null);
@@ -491,7 +545,7 @@ export async function initStorage(): Promise<void> {
     dbInstance = await openIndexedDb();
     if (!dbInstance) return;
 
-    const [whitelistRows, blacklistRows, metaRows, decisionRows, factRows, strikeRows] =
+    const [whitelistRows, blacklistRows, metaRows, decisionRows, factRows, strikeRows, rlRows] =
       await Promise.all([
         idbGetAll<WhitelistRecord>(dbInstance, STORE_WHITELIST),
         idbGetAll<BlacklistEntry>(dbInstance, STORE_BLACKLIST),
@@ -499,6 +553,7 @@ export async function initStorage(): Promise<void> {
         idbGetAll<FilterDecision>(dbInstance, STORE_DECISIONS),
         idbGetAll<FactCheckResult>(dbInstance, STORE_FACT_CHECKS),
         idbGetAll<StrikeRecord>(dbInstance, STORE_STRIKES),
+        idbGetAll<RlFeedbackEntry>(dbInstance, STORE_RL_FEEDBACK),
       ]);
 
     for (const row of whitelistRows) {
@@ -543,6 +598,14 @@ export async function initStorage(): Promise<void> {
         strikesMap.set(s.userId, s);
       }
     }
+
+    const sortedRl = rlRows
+      .filter((r) => r && typeof r.id === 'string' && typeof r.tweetText === 'string')
+      .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+      .slice(-MAX_RL_FEEDBACK);
+    for (const r of sortedRl) {
+      rlFeedbackMap.set(r.id, r);
+    }
   })();
 
   return initPromise;
@@ -561,6 +624,10 @@ export async function saveSettings(partial: Partial<ShieldSettings>): Promise<Sh
     categories: {
       ...currentSettings.categories,
       ...(partial.categories ?? {}),
+    },
+    rlCategoryOffsets: {
+      ...currentSettings.rlCategoryOffsets,
+      ...(partial.rlCategoryOffsets ?? {}),
     },
   });
   currentSettings = merged;
@@ -793,6 +860,96 @@ export async function recordViolationAndMaybeBlacklist(
   return true;
 }
 
+export async function revertStrikeOnFalsePositive(author: TweetAuthor): Promise<boolean> {
+  const rawId = author.userId || (author.screenName ? `@${normalizeHandle(author.screenName)}` : '');
+  const key = normalizeIdKey(rawId);
+  if (!key) return false;
+
+  const existingStrike = strikesMap.get(key);
+  const nextCount = existingStrike ? Math.max(0, existingStrike.count - 1) : 0;
+
+  if (existingStrike) {
+    if (nextCount === 0) {
+      strikesMap.delete(key);
+      await idbDelete(dbInstance, STORE_STRIKES, key);
+    } else {
+      const updated: StrikeRecord = {
+        userId: key,
+        count: nextCount,
+        updatedAt: Date.now(),
+      };
+      strikesMap.set(key, updated);
+      await idbPut(dbInstance, STORE_STRIKES, updated);
+    }
+  }
+
+  const bl = localBlacklistMap.get(key);
+  const threshold = getSettings().autoBlacklistStrikes;
+  if (bl && bl.source === 'auto' && threshold > 0 && nextCount < threshold) {
+    localBlacklistMap.delete(key);
+    if (bl.screenName) {
+      const h = normalizeHandle(bl.screenName);
+      if (blacklistHandleIndex.get(h) === key) {
+        blacklistHandleIndex.delete(h);
+      }
+    }
+    await idbDelete(dbInstance, STORE_BLACKLIST, key);
+    return true;
+  }
+
+  return false;
+}
+
+export function getRlFeedbackEntries(): RlFeedbackEntry[] {
+  return Array.from(rlFeedbackMap.values())
+    .map((entry) => ({ ...entry }))
+    .sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export async function addRlFeedbackEntry(entry: RlFeedbackEntry): Promise<void> {
+  if (!entry?.id || !entry.tweetText) return;
+  const normalized: RlFeedbackEntry = {
+    ...entry,
+    tweetText: entry.tweetText.trim().slice(0, 500),
+    ...(entry.contextText ? { contextText: entry.contextText.trim().slice(0, 300) } : {}),
+    createdAt: typeof entry.createdAt === 'number' ? entry.createdAt : Date.now(),
+  };
+
+  if (rlFeedbackMap.has(normalized.id)) {
+    rlFeedbackMap.delete(normalized.id);
+  } else if (rlFeedbackMap.size >= MAX_RL_FEEDBACK) {
+    let oldestId: string | null = null;
+    let oldestTs = Infinity;
+    for (const [id, item] of rlFeedbackMap.entries()) {
+      if (item.createdAt < oldestTs) {
+        oldestTs = item.createdAt;
+        oldestId = id;
+      }
+    }
+    if (oldestId) {
+      rlFeedbackMap.delete(oldestId);
+      void idbDelete(dbInstance, STORE_RL_FEEDBACK, oldestId);
+    }
+  }
+
+  rlFeedbackMap.set(normalized.id, normalized);
+  await idbPut(dbInstance, STORE_RL_FEEDBACK, normalized);
+}
+
+export async function removeRlFeedbackEntry(id: string): Promise<void> {
+  if (!id || !rlFeedbackMap.has(id)) return;
+  rlFeedbackMap.delete(id);
+  await idbDelete(dbInstance, STORE_RL_FEEDBACK, id);
+}
+
+export async function clearRlFeedbackEntries(): Promise<void> {
+  const ids = Array.from(rlFeedbackMap.keys());
+  rlFeedbackMap.clear();
+  for (const id of ids) {
+    await idbDelete(dbInstance, STORE_RL_FEEDBACK, id);
+  }
+}
+
 export function getCachedDecision(tweetId: string): FilterDecision | null {
   if (!tweetId) return null;
   const hit = decisionCache.get(tweetId);
@@ -873,17 +1030,23 @@ export interface BackupPayload {
   whitelist: string[];
   whitelistKeywords?: string[];
   customKeywords?: string[];
+  rlFeedback?: RlFeedbackEntry[];
+  rlCategoryOffsets?: RlCategoryOffsets;
+  rlDistilledRules?: string;
 }
 
 export function exportBackupJson(): string {
   ensureKvHydrated();
   const payload: BackupPayload = {
-    version: 1,
+    version: 2,
     exportedAt: Date.now(),
     blacklist: getBlacklist(),
     whitelist: getWhitelist(),
     whitelistKeywords: [...currentSettings.whitelistKeywords],
     customKeywords: [...currentSettings.customKeywords],
+    rlFeedback: getRlFeedbackEntries(),
+    rlCategoryOffsets: { ...currentSettings.rlCategoryOffsets },
+    rlDistilledRules: currentSettings.rlDistilledRules,
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -907,6 +1070,9 @@ export async function importBackupJson(
     whitelist?: unknown[];
     whitelistKeywords?: unknown[];
     customKeywords?: unknown[];
+    rlFeedback?: unknown[];
+    rlCategoryOffsets?: Partial<RlCategoryOffsets>;
+    rlDistilledRules?: string;
   };
 
   let blacklistAdded = 0;
@@ -995,6 +1161,66 @@ export async function importBackupJson(
     }
   }
 
+  if (Array.isArray(data.rlFeedback) && data.rlFeedback.length > 0) {
+    for (const rawItem of data.rlFeedback) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const item = rawItem as Partial<RlFeedbackEntry>;
+      if (
+        typeof item.id !== 'string' ||
+        !item.id.trim() ||
+        typeof item.tweetText !== 'string' ||
+        !item.tweetText.trim()
+      ) {
+        continue;
+      }
+      if (rlFeedbackMap.has(item.id)) continue;
+      const verdict = item.verdict === 'block' ? 'block' : 'allow';
+      const targetCategory =
+        item.targetCategory === 'direct_abuse' ||
+        item.targetCategory === 'propaganda_troll' ||
+        item.targetCategory === 'ai_slop' ||
+        item.targetCategory === 'normal_or_irony'
+          ? item.targetCategory
+          : verdict === 'allow'
+            ? 'normal_or_irony'
+            : 'propaganda_troll';
+      await addRlFeedbackEntry({
+        id: item.id,
+        tweetText: item.tweetText,
+        ...(typeof item.contextText === 'string' && item.contextText.trim()
+          ? { contextText: item.contextText }
+          : {}),
+        ...(typeof item.authorHandle === 'string' && item.authorHandle.trim()
+          ? { authorHandle: item.authorHandle }
+          : {}),
+        verdict,
+        ...(item.originalCategory ? { originalCategory: item.originalCategory } : {}),
+        targetCategory,
+        createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now(),
+      });
+    }
+  }
+
+  if (data.rlCategoryOffsets && typeof data.rlCategoryOffsets === 'object') {
+    ensureKvHydrated();
+    const isDefaultOffsets =
+      currentSettings.rlCategoryOffsets.direct_abuse === 0 &&
+      currentSettings.rlCategoryOffsets.propaganda_troll === 0 &&
+      currentSettings.rlCategoryOffsets.ai_slop === 0;
+    if (isDefaultOffsets) {
+      await saveSettings({
+        rlCategoryOffsets: normalizeRlOffsets(data.rlCategoryOffsets),
+      });
+    }
+  }
+
+  if (typeof data.rlDistilledRules === 'string' && data.rlDistilledRules.trim()) {
+    ensureKvHydrated();
+    if (!currentSettings.rlDistilledRules.trim()) {
+      await saveSettings({ rlDistilledRules: data.rlDistilledRules.trim() });
+    }
+  }
+
   return { blacklistAdded, whitelistAdded };
 }
 
@@ -1021,6 +1247,7 @@ export async function resetStorageForTests(): Promise<void> {
   strikesMap.clear();
   decisionCache.clear();
   factCheckCache.clear();
+  rlFeedbackMap.clear();
   if (dbInstance) {
     try {
       dbInstance.close();

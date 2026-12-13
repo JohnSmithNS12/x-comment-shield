@@ -1,4 +1,11 @@
-import type { CapturedTweet, FactCheckResult, FactCheckVerdict, ShieldSettings } from '../types';
+import type {
+  AiViolationCategory,
+  CapturedTweet,
+  FactCheckResult,
+  FactCheckVerdict,
+  FilterDecision,
+  ShieldSettings,
+} from '../types';
 import {
   getCachedFactCheck,
   getSettings,
@@ -7,7 +14,8 @@ import {
 } from '../storage/db';
 import { getTweetContext } from '../interceptor/graphql';
 import { runFactCheck } from '../ai/factChecker';
-import { detectXTheme } from './glassMask';
+import { recordFalseNegativeFeedback } from '../ai/preferenceLearning';
+import { applyGlassMask, detectXTheme, showShieldToast } from './glassMask';
 import { createIconElement, getIconSvg, type IconName } from './icons';
 import { getUiLanguage, tr, trVerdict } from '../i18n';
 
@@ -394,6 +402,94 @@ function ensureFactCheckStyles(): void {
       0% { background-position: 200% 0; }
       100% { background-position: -200% 0; }
     }
+
+    /* Compact Inline Missed-Block RL Teach Bar */
+    .xshield-teach-card {
+      position: relative;
+      margin: 8px 0 4px 0;
+      padding: 10px 13px;
+      border-radius: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      backdrop-filter: blur(16px) saturate(150%);
+      -webkit-backdrop-filter: blur(16px) saturate(150%);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 12px;
+      animation: xshield-card-fade 0.2s cubic-bezier(0.22, 1.15, 0.36, 1);
+    }
+
+    .xshield-teach-card[data-theme="lights-out"] {
+      background: linear-gradient(180deg, rgba(16, 20, 28, 0.9), rgba(10, 13, 19, 0.94));
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: #f1f5f9;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 20px rgba(0, 0, 0, 0.42);
+    }
+
+    .xshield-teach-card[data-theme="dim"] {
+      background: linear-gradient(180deg, rgba(24, 34, 48, 0.92), rgba(16, 24, 35, 0.95));
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #f8fafc;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 20px rgba(0, 0, 0, 0.32);
+    }
+
+    .xshield-teach-card[data-theme="light"] {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(248, 250, 252, 0.98));
+      border: 1px solid rgba(15, 23, 42, 0.09);
+      color: #0b0c10;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 1), 0 4px 16px rgba(15, 23, 42, 0.07);
+    }
+
+    .xshield-teach-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+      color: #38bdf8;
+      white-space: nowrap;
+    }
+
+    .xshield-teach-card[data-theme="light"] .xshield-teach-title {
+      color: #0284c7;
+    }
+
+    .xshield-teach-actions {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .xshield-teach-pill {
+      appearance: none;
+      border: 1px solid rgba(244, 63, 94, 0.34);
+      background: rgba(244, 63, 94, 0.1);
+      color: #fda4af;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+    }
+
+    .xshield-teach-card[data-theme="light"] .xshield-teach-pill {
+      color: #e11d48;
+      background: rgba(244, 63, 94, 0.08);
+    }
+
+    .xshield-teach-pill:hover {
+      background: rgba(244, 63, 94, 0.2);
+      border-color: rgba(244, 63, 94, 0.56);
+      color: #f43f5e;
+    }
+
+    .xshield-teach-pill:active {
+      transform: scale(0.96);
+    }
   `;
 
   (document.head || document.documentElement).appendChild(style);
@@ -409,8 +505,13 @@ function findMainActionGroup(article: HTMLElement): HTMLElement | null {
 function mountCardIntoArticle(article: HTMLElement, card: HTMLElement, actionGroup: HTMLElement | null): void {
   if (actionGroup && actionGroup.parentElement && article.contains(actionGroup.parentElement)) {
     const groupContainer = actionGroup.parentElement;
-    groupContainer.parentElement?.insertBefore(card, groupContainer);
-    if (card.isConnected) return;
+    if (groupContainer === article) {
+      article.insertBefore(card, actionGroup);
+      if (card.isConnected) return;
+    } else if (groupContainer.parentElement) {
+      groupContainer.parentElement.insertBefore(card, groupContainer);
+      if (card.isConnected) return;
+    }
   }
 
   const tweetText = article.querySelector<HTMLElement>('[data-testid="tweetText"]');
@@ -816,6 +917,179 @@ export function ensureFactCheckButton(
     event.preventDefault();
     const currentTweet = articleTweetMap.get(article) ?? tweet;
     void triggerFactCheck(article, currentTweet, btn, false);
+  });
+
+  wrap.appendChild(btn);
+  actionGroup.appendChild(wrap);
+}
+
+const TEACH_CATEGORY_CHOICES: Array<{ key: AiViolationCategory; zh: string; en: string }> = [
+  { key: 'direct_abuse', zh: '直球辱骂', en: 'Direct abuse' },
+  { key: 'propaganda_troll', zh: '网评/极端话术', en: 'Paid troll' },
+  { key: 'ai_slop', zh: 'AI 生成废话', en: 'AI slop' },
+];
+
+function toggleMissedTeachCard(
+  article: HTMLElement,
+  tweet: CapturedTweet,
+  btn: HTMLButtonElement,
+  onTaughtBlock?: (decision: FilterDecision) => void,
+): void {
+  const existing = article.querySelector<HTMLElement>('[data-xshield-ui="teach-card"]');
+  if (existing && existing.getAttribute('data-for-tweet') === tweet.tweetId) {
+    existing.remove();
+    btn.setAttribute('data-active', 'false');
+    return;
+  }
+  existing?.remove();
+
+  const theme = detectXTheme();
+  const card = document.createElement('div');
+  card.setAttribute('data-xshield-ui', 'teach-card');
+  card.setAttribute('data-for-tweet', tweet.tweetId);
+  card.setAttribute('data-theme', theme);
+  card.className = 'xshield-teach-card';
+  card.addEventListener('click', (e) => e.stopPropagation());
+
+  const title = document.createElement('div');
+  title.className = 'xshield-teach-title';
+  const titleTxt = document.createElement('span');
+  titleTxt.textContent = tr(
+    '漏拦样本标注 · 请选择违规类别：',
+    'Annotate missed reply · select category:',
+  );
+  title.append(createIconElement('spark', 13), titleTxt);
+
+  const actions = document.createElement('div');
+  actions.className = 'xshield-teach-actions';
+
+  for (const choice of TEACH_CATEGORY_CHOICES) {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'xshield-teach-pill';
+    pill.setAttribute('data-rl-category', choice.key);
+    const label = tr(choice.zh, choice.en);
+    pill.textContent = label;
+    pill.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      const latestTweet = articleTweetMap.get(article) ?? tweet;
+      const ctx = getTweetContext(latestTweet.tweetId);
+      const { decision, autoBlacklisted } = await recordFalseNegativeFeedback(
+        latestTweet,
+        ctx,
+        choice.key,
+      );
+      card.remove();
+      btn.setAttribute('data-active', 'false');
+      if (onTaughtBlock) {
+        onTaughtBlock(decision);
+      } else {
+        applyGlassMask(article, latestTweet, decision);
+      }
+      const suffix = autoBlacklisted
+        ? tr('，该账号因多次违规已自动拉黑', '; repeat offender auto-blacklisted')
+        : '';
+      showShieldToast(
+        tr(
+          `已标注漏拦样本 (${label}) 并立即屏蔽${suffix}`,
+          `Flagged missed reply (${label}) & masked${suffix}`,
+        ),
+      );
+    });
+    actions.appendChild(pill);
+  }
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'xshield-fact-ctrl-btn';
+  closeBtn.appendChild(createIconElement('close', 11));
+  closeBtn.title = tr('关闭教学条', 'Close teaching bar');
+  closeBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    card.remove();
+    btn.setAttribute('data-active', 'false');
+  });
+  actions.appendChild(closeBtn);
+
+  card.append(title, actions);
+  const actionGroup = findMainActionGroup(article);
+  mountCardIntoArticle(article, card, actionGroup);
+  btn.setAttribute('data-active', 'true');
+}
+
+/**
+ * Ensures a lightweight `漏判` / `Missed` teaching button is injected next to `核查` on unblocked
+ * non-focal tweets so users can train RL with one click.
+ */
+export function ensureMissedTeachButton(
+  article: HTMLElement,
+  tweet: CapturedTweet,
+  settings: ShieldSettings,
+  isFocalMainTweet = false,
+  onTaughtBlock?: (decision: FilterDecision) => void,
+): void {
+  ensureFactCheckStyles();
+  articleTweetMap.set(article, tweet);
+
+  const shouldShow =
+    settings.enabled &&
+    settings.rlEnabled &&
+    settings.showMissedTeachButton &&
+    !isFocalMainTweet &&
+    !article.classList.contains('xshield-blurred');
+
+  if (!shouldShow) {
+    article
+      .querySelectorAll('[data-xshield-teach-btn-wrap], [data-xshield-teach-btn], [data-xshield-ui="teach-card"]')
+      .forEach((el) => el.remove());
+    return;
+  }
+
+  const actionGroup = findMainActionGroup(article);
+  if (!actionGroup) return;
+
+  const theme = detectXTheme();
+  const existingBtn = actionGroup.querySelector<HTMLButtonElement>('[data-xshield-teach-btn]');
+  if (existingBtn) {
+    existingBtn.setAttribute('data-theme', theme);
+    const card = article.querySelector<HTMLElement>('[data-xshield-ui="teach-card"]');
+    const isActiveForCurrent = Boolean(card && card.getAttribute('data-for-tweet') === tweet.tweetId);
+    existingBtn.setAttribute('data-active', isActiveForCurrent ? 'true' : 'false');
+    if (existingBtn.getAttribute('data-lang') !== getUiLanguage()) {
+      existingBtn.setAttribute('data-lang', getUiLanguage());
+      existingBtn.title = tr(
+        '标注漏拦样本：将该内容纳入屏蔽并用于偏好校准',
+        'Flag missed reply: mask and calibrate detection preferences',
+      );
+      const label = existingBtn.querySelector('span:last-child');
+      if (label) label.textContent = tr('补拦', 'Flag');
+    }
+    return;
+  }
+
+  const wrap = document.createElement('div');
+  wrap.className = 'xshield-fact-btn-wrap';
+  wrap.setAttribute('data-xshield-teach-btn-wrap', 'true');
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'xshield-fact-btn';
+  btn.setAttribute('data-xshield-teach-btn', 'true');
+  btn.setAttribute('data-theme', theme);
+  btn.setAttribute('data-lang', getUiLanguage());
+  btn.title = tr(
+    '标注漏拦样本：将该内容纳入屏蔽并用于偏好校准',
+    'Flag missed reply: mask and calibrate detection preferences',
+  );
+  btn.innerHTML = `${getIconSvg('flag', 14)}<span>${tr('补拦', 'Flag')}</span>`;
+
+  btn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    event.preventDefault();
+    const currentTweet = articleTweetMap.get(article) ?? tweet;
+    toggleMissedTeachCard(article, currentTweet, btn, onTaughtBlock);
   });
 
   wrap.appendChild(btn);

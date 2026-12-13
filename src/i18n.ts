@@ -51,6 +51,11 @@ const REASON_EN: Record<string, string> = {
   '高危垃圾引流机器人': 'Blocked: high-risk spam bot',
   '短评无害放行': 'Harmless short reply (allowed)',
   '手动白名单放行': 'Manually whitelisted (allowed)',
+  // User RL teaching overrides
+  '已纠错放行': 'False positive (allowed)',
+  '直球辱骂/人身攻击 (人工标注)': 'Direct abuse / personal attack (labeled)',
+  '疑似网评员/极端话术 (人工标注)': 'Suspected paid troll / extremist talking points (labeled)',
+  '疑似 AI 生成废话 (人工标注)': 'Suspected AI-generated slop (labeled)',
   // Blacklist entry reasons
   '违规账号': 'Violating account',
   '云端共享黑名单': 'Cloud shared blacklist',

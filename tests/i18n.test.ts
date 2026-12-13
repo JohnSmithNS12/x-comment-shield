@@ -92,7 +92,9 @@ describe('Interface language (中文 / English)', () => {
     const text = article.textContent || '';
     expect(text).toContain('Direct abuse / personal attack');
     expect(text).toContain('View');
+    expect(text).toContain('False positive');
     expect(text).not.toContain('直球辱骂');
+    expect(text).not.toContain('纠错放行');
   });
 
   it('switches the open settings panel between languages from the header dropdown', async () => {
@@ -109,7 +111,15 @@ describe('Interface language (中文 / English)', () => {
     await new Promise((r) => setTimeout(r, 50));
 
     expect(getSettings().uiLanguage).toBe('en');
-    expect(tabLabels()).toEqual(['Quick setup', 'Filter rules', 'Lists', 'Cloud sync', 'Advanced', 'Stats']);
+    expect(tabLabels()).toEqual([
+      'Quick setup',
+      'Filter rules',
+      'AI learning',
+      'Lists',
+      'Cloud sync',
+      'Advanced',
+      'Stats',
+    ]);
     const shadow = getSettingsShadowRootForTests()!;
     expect(shadow.querySelector('.modal-backdrop')?.getAttribute('data-open')).toBe('true');
     expect(document.querySelectorAll('#xshield-root-host')).toHaveLength(1);

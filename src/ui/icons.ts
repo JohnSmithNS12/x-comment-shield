@@ -22,7 +22,9 @@ export type IconName =
   | 'plus'
   | 'minus'
   | 'chevronRight'
-  | 'search';
+  | 'search'
+  | 'spark'
+  | 'flag';
 
 const ICON_PATHS: Record<IconName, string> = {
   shield:
@@ -64,6 +66,10 @@ const ICON_PATHS: Record<IconName, string> = {
   minus: '<line x1="5.5" y1="12" x2="18.5" y2="12"/>',
   chevronRight: '<polyline points="9.25 6.5 14.75 12 9.25 17.5"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><line x1="15.8" y1="15.8" x2="20" y2="20"/>',
+  spark:
+    '<path d="M12 3.25l1.9 4.85 4.85 1.9-4.85 1.9L12 16.75l-1.9-4.85-4.85-1.9 4.85-1.9L12 3.25z"/><path d="M18.25 15.5l.75 1.75 1.75.75-1.75.75-.75 1.75-.75-1.75-1.75-.75 1.75-.75.75-1.75z"/>',
+  flag:
+    '<path d="M5.5 20V4.75"/><path d="M5.5 5.25h10.25l-1.85 3.6 1.85 3.6H5.5"/>',
 };
 
 /**

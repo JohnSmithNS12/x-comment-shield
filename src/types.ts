@@ -1,7 +1,7 @@
+export type AiViolationCategory = 'direct_abuse' | 'propaganda_troll' | 'ai_slop';
+
 export type ViolationCategory =
-  | 'direct_abuse'
-  | 'propaganda_troll'
-  | 'ai_slop'
+  | AiViolationCategory
   | 'china_flag_id'
   | 'custom_keyword'
   | 'elon_ad'
@@ -49,7 +49,7 @@ export interface FilterDecision {
   category: ViolationCategory;
   reasonLabel: string;
   confidence: number;
-  source: 'cache' | 'whitelist' | 'blacklist' | 'local_rule' | 'ai';
+  source: 'cache' | 'whitelist' | 'blacklist' | 'local_rule' | 'ai' | 'user_feedback';
   evaluatedAt: number;
 }
 
@@ -92,6 +92,23 @@ export type StrictnessLevel = 'relaxed' | 'standard' | 'strict';
 export type FactCheckThinkingLevel = 'low' | 'medium' | 'high' | 'xhigh';
 export type FactCheckImageQuality = 'low' | 'medium' | 'high';
 
+export interface RlFeedbackEntry {
+  id: string;
+  tweetText: string;
+  contextText?: string;
+  authorHandle?: string;
+  verdict: 'allow' | 'block';
+  originalCategory?: ViolationCategory;
+  targetCategory: AiViolationCategory | 'normal_or_irony';
+  createdAt: number;
+}
+
+export interface RlCategoryOffsets {
+  direct_abuse: number;
+  propaganda_troll: number;
+  ai_slop: number;
+}
+
 export interface ShieldSettings {
   enabled: boolean;
   uiLanguage: UiLanguage;
@@ -122,6 +139,12 @@ export interface ShieldSettings {
   factCheckImageTimeoutSec: number;
   factCheckImageQuality: FactCheckImageQuality;
   factCheckAutoRetry: boolean;
+  rlEnabled: boolean;
+  showMissedTeachButton: boolean;
+  rlAutoThreshold: boolean;
+  rlCategoryOffsets: RlCategoryOffsets;
+  rlDistilledRules: string;
+  rlLastDistilledAt?: number;
   gistToken: string;
   gistId: string;
   subscriptions: SubscriptionSource[];
